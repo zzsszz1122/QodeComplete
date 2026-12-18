@@ -38,21 +38,12 @@ jobs:
           Expand-Archive -Path "$env:RUNNER_TEMP\src.zip" -DestinationPath "$env:RUNNER_TEMP\src"
           if (-not (Test-Path "$env:RUNNER_TEMP\src\QodeComplete\CMakeLists.txt")) { throw "QodeComplete source missing" }
 
-      - name: Locate Windows SDK DbgHelp library
-        run: |
-          $sdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\Lib"
-          $dbghelp = Get-ChildItem $sdkRoot -Recurse -Filter dbghelp.lib | Where-Object { $_.FullName -match '\\um\\x64\\dbghelp\.lib$' } | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $dbghelp) { throw "dbghelp.lib not found under $sdkRoot" }
-          Write-Output "Found $($dbghelp.FullName)"
-          "DBGHELP_LIB=$($dbghelp.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-
       - name: Configure Qt Creator (Core + TextEditor only)
         run: |
           $output = cmake -S "$env:RUNNER_TEMP\qt-creator-opensource-src-21.0.0" -B "$env:RUNNER_TEMP\qtc-build" -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" `
             "-DBUILD_PLUGINS=Core;TextEditor" `
-            "-DDbgHelpLib=$env:DBGHELP_LIB" `
             -DBUILD_EXECUTABLES_BY_DEFAULT=OFF -DBUILD_EXECUTABLE_CMDBRIDGE=OFF `
             -DBUILD_TESTS_BY_DEFAULT=OFF -DWITH_TESTS=OFF 2>&1
           $output | ForEach-Object { Write-Output $_ }
