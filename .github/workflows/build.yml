@@ -34,10 +34,19 @@ jobs:
 
       - name: Download QodeComplete source
         run: |
-          curl.exe -L -o "$env:RUNNER_TEMP\src.zip" $env:QODECOMPLETE_SRC_URL
-          Expand-Archive -Path "$env:RUNNER_TEMP\src.zip" -DestinationPath "$env:RUNNER_TEMP\src"
-          if (-not (Test-Path "$env:RUNNER_TEMP\src\QodeComplete\CMakeLists.txt")) { throw "QodeComplete source missing" }
-          Get-ChildItem "$env:RUNNER_TEMP\src\QodeComplete" -Recurse | ForEach-Object { $_.LastWriteTime = Get-Date }
+          try {
+            curl.exe -L -o "$env:RUNNER_TEMP\src.zip" $env:QODECOMPLETE_SRC_URL
+            Expand-Archive -Path "$env:RUNNER_TEMP\src.zip" -DestinationPath "$env:RUNNER_TEMP\src" -Force
+            if (-not (Test-Path "$env:RUNNER_TEMP\src\QodeComplete\CMakeLists.txt")) { throw "QodeComplete source missing" }
+            Get-ChildItem "$env:RUNNER_TEMP\src\QodeComplete" -Recurse -File | ForEach-Object {
+              $_.IsReadOnly = $false
+              [System.IO.File]::SetLastWriteTime($_.FullName, [DateTime]::Now)
+            }
+          } catch {
+            $message = $_.Exception.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
+            Write-Output "::error::$message"
+            throw
+          }
 
       - name: Restore Qt Creator build cache
         uses: actions/cache/restore@v4
