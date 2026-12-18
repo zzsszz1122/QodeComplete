@@ -37,6 +37,13 @@ jobs:
           curl.exe -L -o "$env:RUNNER_TEMP\src.zip" $env:QODECOMPLETE_SRC_URL
           Expand-Archive -Path "$env:RUNNER_TEMP\src.zip" -DestinationPath "$env:RUNNER_TEMP\src"
           if (-not (Test-Path "$env:RUNNER_TEMP\src\QodeComplete\CMakeLists.txt")) { throw "QodeComplete source missing" }
+          Get-ChildItem "$env:RUNNER_TEMP\src\QodeComplete" -Recurse | ForEach-Object { $_.LastWriteTime = Get-Date }
+
+      - name: Restore Qt Creator build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\qtc-build
+          key: qtcreator-21.0.0-qt6.8.3-msvc2022-release-v1
 
       - name: Configure Qt Creator (Core + TextEditor only)
         run: |
@@ -62,6 +69,12 @@ jobs:
             Write-Output "::error::$summary"
             throw "Qt Creator build failed"
           }
+
+      - name: Save Qt Creator build cache
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}\qtc-build
+          key: qtcreator-21.0.0-qt6.8.3-msvc2022-release-v1
 
       - name: Configure QodeComplete
         run: |
