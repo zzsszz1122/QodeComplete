@@ -33,12 +33,17 @@ jobs:
 
       - name: Configure Qt Creator (Core + TextEditor only)
         run: |
-          cmake -S "$env:RUNNER_TEMP\qt-creator-opensource-src-21.0.0" -B "$env:RUNNER_TEMP\qtc-build" -G "Visual Studio 17 2022" -A x64 `
+          $output = cmake -S "$env:RUNNER_TEMP\qt-creator-opensource-src-21.0.0" -B "$env:RUNNER_TEMP\qtc-build" -G "Visual Studio 17 2022" -A x64 `
             "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" `
             "-DBUILD_PLUGINS=Core;TextEditor" `
             -DBUILD_EXECUTABLES_BY_DEFAULT=OFF -DBUILD_EXECUTABLE_CMDBRIDGE=OFF `
-            -DBUILD_TESTS_BY_DEFAULT=OFF -DWITH_TESTS=OFF
-          if ($LASTEXITCODE -ne 0) { throw "Qt Creator configure failed" }
+            -DBUILD_TESTS_BY_DEFAULT=OFF -DWITH_TESTS=OFF 2>&1
+          $output | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) {
+            $summary = ($output | Select-Object -Last 24 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
+            Write-Output "::error::$summary"
+            throw "Qt Creator configure failed"
+          }
 
       - name: Build Qt Creator libraries
         run: |
