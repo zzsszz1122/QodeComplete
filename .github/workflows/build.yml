@@ -12,6 +12,8 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 150
+    env:
+      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/HLaYTN8VWZ
     steps:
       - name: Install Qt 6.8.3 (MSVC 2022)
         run: |
@@ -27,7 +29,7 @@ jobs:
 
       - name: Download QodeComplete source
         run: |
-          curl.exe -L -o "$env:RUNNER_TEMP\src.zip" https://aka.doubaocdn.com/s/DJjYSzzM0O
+          curl.exe -L -o "$env:RUNNER_TEMP\src.zip" $env:QODECOMPLETE_SRC_URL
           Expand-Archive -Path "$env:RUNNER_TEMP\src.zip" -DestinationPath "$env:RUNNER_TEMP\src"
           if (-not (Test-Path "$env:RUNNER_TEMP\src\QodeComplete\CMakeLists.txt")) { throw "QodeComplete source missing" }
 
@@ -49,23 +51,41 @@ jobs:
             -DBUILD_TESTS_BY_DEFAULT=OFF -DWITH_TESTS=OFF 2>&1
           $output | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) {
-            $summary = ($output | Select-Object -Last 24 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
+            $summary = ($output | Select-Object -Last 30 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
             Write-Output "::error::$summary"
             throw "Qt Creator configure failed"
           }
 
       - name: Build Qt Creator libraries
         run: |
-          cmake --build "$env:RUNNER_TEMP\qtc-build" --config Release --parallel 4
-          if ($LASTEXITCODE -ne 0) { throw "Qt Creator build failed" }
+          $output = cmake --build "$env:RUNNER_TEMP\qtc-build" --config Release --parallel 4 2>&1
+          $output | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) {
+            $summary = ($output | Select-Object -Last 45 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
+            Write-Output "::error::$summary"
+            throw "Qt Creator build failed"
+          }
 
-      - name: Configure and build QodeComplete
+      - name: Configure QodeComplete
         run: |
-          cmake -S "$env:RUNNER_TEMP\src\QodeComplete" -B "$env:RUNNER_TEMP\plugin-build" -G "Visual Studio 17 2022" -A x64 `
-            "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\qtc-build;$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64"
-          if ($LASTEXITCODE -ne 0) { throw "Plugin configure failed" }
-          cmake --build "$env:RUNNER_TEMP\plugin-build" --config Release --parallel 4
-          if ($LASTEXITCODE -ne 0) { throw "Plugin build failed" }
+          $output = cmake -S "$env:RUNNER_TEMP\src\QodeComplete" -B "$env:RUNNER_TEMP\plugin-build" -G "Visual Studio 17 2022" -A x64 `
+            "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\qtc-build;$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" 2>&1
+          $output | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) {
+            $summary = ($output | Select-Object -Last 30 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
+            Write-Output "::error::$summary"
+            throw "Plugin configure failed"
+          }
+
+      - name: Build QodeComplete
+        run: |
+          $output = cmake --build "$env:RUNNER_TEMP\plugin-build" --config Release --parallel 4 2>&1
+          $output | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) {
+            $summary = ($output | Select-Object -Last 45 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
+            Write-Output "::error::$summary"
+            throw "Plugin build failed"
+          }
 
       - name: Package
         run: |
