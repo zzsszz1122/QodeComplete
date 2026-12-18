@@ -21,6 +21,11 @@ jobs:
           aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --outputdir "$env:RUNNER_TEMP\Qt"
           if (-not (Test-Path "$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64\bin\qmake.exe")) { Get-ChildItem "$env:RUNNER_TEMP\Qt\6.8.3" ; throw "Qt install failed" }
 
+      - name: Setup MSVC 2022 x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Download Qt Creator 21.0.0 source
         run: |
           curl.exe -L -o "$env:RUNNER_TEMP\qtc.tar.gz" https://download.qt.io/official_releases/qtcreator/21.0/21.0.0/qt-creator-opensource-src-21.0.0.tar.gz
@@ -43,7 +48,8 @@ jobs:
 
       - name: Configure Qt Creator (Core + TextEditor only)
         run: |
-          $output = cmake -S "$env:RUNNER_TEMP\qt-creator-opensource-src-21.0.0" -B "$env:RUNNER_TEMP\qtc-build" -G "Visual Studio 17 2022" -A x64 `
+          $output = cmake -S "$env:RUNNER_TEMP\qt-creator-opensource-src-21.0.0" -B "$env:RUNNER_TEMP\qtc-build" -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" `
             "-DBUILD_PLUGINS=Core;TextEditor" `
             "-DDbgHelpLib=$env:DBGHELP_LIB" `
@@ -58,7 +64,7 @@ jobs:
 
       - name: Build Qt Creator libraries
         run: |
-          $output = cmake --build "$env:RUNNER_TEMP\qtc-build" --config Release --parallel 4 2>&1
+          $output = cmake --build "$env:RUNNER_TEMP\qtc-build" --parallel 4 2>&1
           $output | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) {
             $summary = ($output | Select-Object -Last 45 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
@@ -68,7 +74,8 @@ jobs:
 
       - name: Configure QodeComplete
         run: |
-          $output = cmake -S "$env:RUNNER_TEMP\src\QodeComplete" -B "$env:RUNNER_TEMP\plugin-build" -G "Visual Studio 17 2022" -A x64 `
+          $output = cmake -S "$env:RUNNER_TEMP\src\QodeComplete" -B "$env:RUNNER_TEMP\plugin-build" -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\qtc-build;$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" 2>&1
           $output | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) {
@@ -79,7 +86,7 @@ jobs:
 
       - name: Build QodeComplete
         run: |
-          $output = cmake --build "$env:RUNNER_TEMP\plugin-build" --config Release --parallel 4 2>&1
+          $output = cmake --build "$env:RUNNER_TEMP\plugin-build" --parallel 4 2>&1
           $output | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) {
             $summary = ($output | Select-Object -Last 45 | ForEach-Object { $_.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A') }) -join ' || '
