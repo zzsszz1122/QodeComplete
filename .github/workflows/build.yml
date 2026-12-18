@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 150
     env:
-      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/pno3sVoDl2
+      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/4L6dcv3tbr
     steps:
       - name: Install Qt 6.8.3 (MSVC 2022)
         run: |
