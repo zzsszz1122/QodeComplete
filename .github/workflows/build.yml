@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 150
     env:
-      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/ClTYXloK9E
+      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/hEgd6iNYf7
     steps:
       - name: Install Qt 6.8.3 (MSVC 2022)
         run: |
@@ -121,7 +121,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\README.md" $dist
           Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.2-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.3-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -129,7 +129,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.2-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.3-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.2 for Qt Creator 21 (Windows x64)" --notes "Streaming test connection, store=false for Responses, gpt-6 reasoning detection, higher token floor for reasoning models. Works with Codex-style relays such as jarvisai.to (Responses only)."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.3 for Qt Creator 21 (Windows x64)" --notes "New: fetch model list from {Base URL}/models and pick a model. Test connection and model fetch now use unsaved GUI values. Includes 1.0.2 relay fixes (streaming test, store=false, gpt-6 reasoning, token floor)."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }
