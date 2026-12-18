@@ -13,7 +13,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 150
     env:
-      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/HLaYTN8VWZ
+      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/pno3sVoDl2
     steps:
       - name: Install Qt 6.8.3 (MSVC 2022)
         run: |
@@ -82,6 +82,7 @@ jobs:
           }
 
       - name: Save Qt Creator build cache
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}\qtc-build
@@ -120,7 +121,7 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\README.md" $dist
           Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.0-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.1-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -128,7 +129,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.0-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.1-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.0 for Qt Creator 21 (Windows x64)" --notes "AI code completion plugin for the official Qt Creator 21.0.0 (MSVC build). Install via Help > About Plugins > Install Plugin... and select the zip."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.1 for Qt Creator 21 (Windows x64)" --notes "Fix: settings page was blank because the AspectContainer had no layouter. Install via Help > About Plugins > Install Plugin... and select the zip."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }
