@@ -40,6 +40,7 @@ const char KEY_REQUEST_DELAY[] = "RequestDelayMs";
 const char KEY_CONTEXT_BEFORE[] = "ContextLinesBefore";
 const char KEY_CONTEXT_AFTER[] = "ContextLinesAfter";
 const char KEY_TIMEOUT[] = "TimeoutSec";
+const char KEY_COMMENT_LINE_JUMP[] = "CommentLineJump";
 const char KEY_MAX_TOKENS[] = "MaxOutputTokens";
 const char KEY_TEMPERATURE[] = "Temperature";
 const char KEY_THINKING_MODE[] = "ThinkingMode";
@@ -320,6 +321,13 @@ Settings::Settings()
         "连接/读取空闲超时。流式输出时每收到一段数据就重新计时；思考型模型首段"
         "可能超过 10 秒，建议不低于 30 秒。"));
 
+    commentLineJump.setSettingsKey(GROUP, KEY_COMMENT_LINE_JUMP);
+    commentLineJump.setLabelText(Tr::tr("注释行跳行补全"));
+    commentLineJump.setDefaultValue(true);
+    commentLineJump.setToolTip(Tr::tr(
+        "光标停在只含注释的行末时，补全内容写到下一行（而不是光标处），"
+        "并在该行行号旁显示一个绿色对勾：点击对勾或按 Tab 接受。"));
+
     maxOutputTokens.setSettingsKey(GROUP, KEY_MAX_TOKENS);
     maxOutputTokens.setLabelText(Tr::tr("最大输出 Token"));
     maxOutputTokens.setRange(16, 8192);
@@ -392,7 +400,8 @@ Settings::Settings()
                     requestDelayMs, br,
                     contextLinesBefore, br,
                     contextLinesAfter, br,
-                    timeoutSec
+                    timeoutSec, br,
+                    commentLineJump
                 }
             },
             Group {

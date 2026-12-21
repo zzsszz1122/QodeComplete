@@ -15,10 +15,14 @@
 #include <coreplugin/messagemanager.h>
 #include <texteditor/textdocument.h>
 #include <texteditor/texteditor.h>
+#include <texteditor/textmark.h>
 
 #include <QFileInfo>
+#include <QIcon>
 #include <QTextBlock>
 #include <QTextCursor>
+
+#include <functional>
 
 using namespace Utils;
 using namespace TextEditor;
@@ -145,6 +149,54 @@ QString textAfter(const QTextDocument *document, int position, int lines)
     return result;
 }
 
+// The line only contains a comment so far: code belongs on the line below it.
+bool isCommentOnlyLine(const QString &leftText, const QString &language)
+{
+    const QString trimmed = leftText.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    if (trimmed.startsWith(QLatin1String("//")))
+        return true;
+    if ((language == QLatin1String("Python") || language == QLatin1String("CMake"))
+        && trimmed.startsWith(QLatin1Char('#'))) {
+        return true;
+    }
+    return false;
+}
+
+// Gutter marker shown on the comment line while a jump-line completion is pending.
+class JumpMark : public TextEditor::TextMark
+{
+public:
+    JumpMark(TextEditor::TextDocument *document, int lineNumber, std::function<void()> onClicked)
+        : TextEditor::TextMark(document, lineNumber, category())
+        , m_onClicked(std::move(onClicked))
+    {
+        QIcon markIcon(QStringLiteral(":/qodecomplete/resources/check.svg"));
+        if (markIcon.isNull())
+            markIcon = QIcon(QStringLiteral(":/qodecomplete/check.svg"));
+        setIcon(markIcon);
+        setToolTip(Tr::tr("QodeComplete：点击接受下一行的补全（也可按 Tab）"));
+        setPriority(TextEditor::TextMark::NormalPriority);
+    }
+
+    bool isClickable() const override { return true; }
+    void clicked() override
+    {
+        if (m_onClicked)
+            m_onClicked();
+    }
+
+private:
+    static TextEditor::TextMarkCategory category()
+    {
+        return TextEditor::TextMarkCategory{Tr::tr("QodeComplete"),
+                                            Utils::Id("QodeComplete.JumpSuggestion")};
+    }
+
+    std::function<void()> m_onClicked;
+};
+
 } // namespace
 
 CompletionController::CompletionController(CompletionEngine *engine, QObject *parent)
@@ -175,6 +227,9 @@ CompletionController::CompletionController(CompletionEngine *engine, QObject *pa
         if (auto *textDocument = qobject_cast<TextDocument *>(doc))
             openDocument(textDocument);
     }
+
+    m_markWatch.setInterval(300);
+    connect(&m_markWatch, &QTimer::timeout, this, &CompletionController::pruneJumpMarks);
 }
 
 CompletionController::~CompletionController()
@@ -184,6 +239,8 @@ CompletionController::~CompletionController()
     for (auto it = m_documentConnections.constBegin(); it != m_documentConnections.constEnd(); ++it)
         disconnect(it.value());
     qDeleteAll(m_debounceTimers);
+    qDeleteAll(m_jumpMarks);
+    m_jumpMarks.clear();
 }
 
 void CompletionController::openDocument(TextEditor::TextDocument *document)
@@ -216,6 +273,9 @@ void CompletionController::closeDocument(TextEditor::TextDocument *document)
         return;
     disconnect(it.value());
     m_documentConnections.erase(it);
+
+    // Marks of a closed document must not outlive it.
+    pruneJumpMarks();
 }
 
 void CompletionController::handleDocumentChanged(TextEditor::TextDocument *document,
@@ -319,18 +379,49 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
         editor->clearSuggestion();
 
     cancelRunningRequest(editor);
+    trackEditor(editor);
+    clearJumpMark(editor);
 
     const int position = cursor.mainCursor().position();
     const auto *textDocument = editor->textDocument();
+    const QString language = languageForDocument(textDocument);
+
+    bool jump = false;
+    int anchor = -1;
+    int markLine = -1;
+
+    if (s.commentLineJump()) {
+        const QTextBlock block = editor->document()->findBlock(position);
+        const QString blockText = block.text();
+        const int column = position - block.position();
+        if (blockText.mid(column).trimmed().isEmpty()
+            && isCommentOnlyLine(blockText.left(column), language)) {
+            jump = true;
+            anchor = block.position() + blockText.size();
+            markLine = block.blockNumber() + 1;
+        }
+    }
 
     CompletionInput input;
     input.filePath = textDocument->filePath().toUrlishString();
-    input.language = languageForDocument(textDocument);
-    input.prefix = textBefore(editor->document(), position, s.contextLinesBefore());
-    input.suffix = textAfter(editor->document(), position, s.contextLinesAfter());
+    input.language = language;
+
+    if (jump) {
+        // The model continues on the line below the comment, so the marker sits
+        // at the start of the next line.
+        input.prefix = textBefore(editor->document(), anchor, s.contextLinesBefore())
+                       + QLatin1Char('\n');
+        const QTextBlock next = editor->document()->findBlock(anchor).next();
+        input.suffix = next.isValid()
+                           ? textAfter(editor->document(), next.position(), s.contextLinesAfter())
+                           : QString();
+    } else {
+        input.prefix = textBefore(editor->document(), position, s.contextLinesBefore());
+        input.suffix = textAfter(editor->document(), position, s.contextLinesAfter());
+    }
 
     const quint64 requestId = ++m_lastRequestId;
-    m_runningRequests.insert(editor, RunningRequest{requestId, position});
+    m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine});
     m_requestEditors.insert(requestId, editor);
 
     emit requestStarted(requestId);
@@ -359,11 +450,11 @@ void CompletionController::handleCompletionReady(quint64 requestId, const QStrin
         return;
     }
 
-    const int requestPosition = runningIt.value().position;
+    const RunningRequest running = runningIt.value();
     m_runningRequests.erase(runningIt);
 
     emit requestFinished(requestId);
-    applyCompletion(editor, text, requestPosition);
+    applyCompletion(editor, text, running.position, running.jump, running.anchor, running.markLine);
 }
 
 void CompletionController::handleCompletionFailed(quint64 requestId, const QString &error)
@@ -391,13 +482,56 @@ void CompletionController::dropRunningRequestById(quint64 requestId)
 
 void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
                                           const QString &rawText,
-                                          int requestPosition)
+                                          int requestPosition,
+                                          bool jump,
+                                          int anchor,
+                                          int markLine)
 {
     const MultiTextCursor cursors = editor->multiTextCursor();
     if (cursors.hasMultipleCursors() || cursors.hasSelection())
         return;
 
     const int currentPosition = cursors.mainCursor().position();
+
+    if (jump) {
+        // The user must not have typed or moved while the request was in flight.
+        if (anchor < 0 || currentPosition != requestPosition)
+            return;
+
+        const QTextBlock block = editor->document()->findBlock(anchor);
+        if (!block.isValid() || block.position() + block.text().size() != anchor)
+            return;
+
+        QString completionText = TextProcessor::clean(rawText, QString());
+        if (completionText.trimmed().isEmpty())
+            return;
+
+        // Keep the indentation of the comment line when the model did not add one.
+        QString indent;
+        for (const QChar &ch : block.text()) {
+            if (!ch.isSpace())
+                break;
+            indent += ch;
+        }
+        if (!indent.isEmpty() && !completionText.startsWith(QLatin1Char(' '))
+            && !completionText.startsWith(QLatin1Char('\t'))) {
+            completionText = indent + completionText;
+        }
+
+        const Text::Position anchorPosition
+            = Text::Position::fromPositionInDocument(editor->document(), anchor);
+        const TextSuggestion::Data suggestion{Text::Range{anchorPosition, anchorPosition},
+                                              anchorPosition,
+                                              QLatin1Char('\n') + completionText};
+
+        clearJumpMark(editor);
+        editor->insertSuggestion(std::make_unique<LLMSuggestion>(
+            QList<TextSuggestion::Data>{suggestion}, editor->document()));
+        if (editor->suggestionVisible())
+            addJumpMark(editor, markLine);
+        return;
+    }
+
     if (requestPosition < 0 || currentPosition < requestPosition)
         return;
 
@@ -442,6 +576,80 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
         std::make_unique<LLMSuggestion>(QList<TextSuggestion::Data>{suggestion}, editor->document()));
 }
 
+void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)
+{
+    if (m_editorDestroyedConnections.contains(editor))
+        return;
+
+    const QMetaObject::Connection connection
+        = connect(editor, &QObject::destroyed, this, [this, editor]() {
+              m_editorDestroyedConnections.remove(editor);
+              TextEditor::TextMark *mark = m_jumpMarks.take(editor);
+              if (mark)
+                  delete mark;
+          });
+    m_editorDestroyedConnections.insert(editor, connection);
+}
+
+void CompletionController::addJumpMark(TextEditor::TextEditorWidget *editor, int lineNumber)
+{
+    if (lineNumber < 1)
+        return;
+
+    TextDocument *document = editor->textDocument();
+    if (!document)
+        return;
+
+    const QPointer<TextEditorWidget> guard(editor);
+    auto *mark = new JumpMark(document, lineNumber, [guard]() {
+        if (!guard)
+            return;
+        if (TextSuggestion *suggestion = guard->currentSuggestion()) {
+            suggestion->apply();
+            guard->clearSuggestion();
+        }
+    });
+    m_jumpMarks.insert(editor, mark);
+
+    if (!m_markWatch.isActive())
+        m_markWatch.start();
+}
+
+void CompletionController::clearJumpMark(TextEditor::TextEditorWidget *editor)
+{
+    TextEditor::TextMark *mark = m_jumpMarks.take(editor);
+    if (!mark)
+        return;
+
+    if (TextDocument *document = mark->baseTextDocument())
+        document->removeMark(mark);
+    delete mark;
+
+    if (m_jumpMarks.isEmpty())
+        m_markWatch.stop();
+}
+
+void CompletionController::pruneJumpMarks()
+{
+    for (auto it = m_jumpMarks.begin(); it != m_jumpMarks.end();) {
+        TextEditor::TextEditorWidget *editor = it.key();
+        TextEditor::TextMark *mark = it.value();
+        const bool stale = !mark->baseTextDocument() || !editor->suggestionVisible();
+        if (!stale) {
+            ++it;
+            continue;
+        }
+
+        if (TextDocument *document = mark->baseTextDocument())
+            document->removeMark(mark);
+        delete mark;
+        it = m_jumpMarks.erase(it);
+    }
+
+    if (m_jumpMarks.isEmpty())
+        m_markWatch.stop();
+}
+
 void CompletionController::cancelRunningRequest(TextEditor::TextEditorWidget *editor)
 {
     const auto it = m_runningRequests.constFind(editor);
@@ -463,6 +671,7 @@ bool CompletionController::eventFilter(QObject *watched, QEvent *event)
                 if (QTimer *timer = m_debounceTimers.value(editor); timer && timer->isActive())
                     timer->stop();
                 cancelRunningRequest(editor);
+                clearJumpMark(editor);
             }
         }
     }

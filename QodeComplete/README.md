@@ -20,10 +20,11 @@ QodeComplete 是一个 Qt Creator 21 插件，在编辑器中通过 **OpenAI 兼
 - 自动识别语言（C++ / QML / C / Python / JavaScript / Rust / Java / CMake 等）
 - 可自定义系统提示词、上下文行数、最大输出 Token、Temperature、超时、附加请求头
 - 设置页内置 **测试连接** 按钮
+- **注释行跳行补全（1.0.7）**：光标停在只含注释的行末时，补全内容写到**下一行**而不是光标处，并在该行行号旁显示一个绿色对勾；点击对勾或按 `Tab` 接受
 
 ## 安装（Windows，官方 Qt Creator 21.0.0）
 
-1. 下载 `QodeComplete-1.0.6-qtcreator21-win64.zip`。
+1. 下载 `QodeComplete-1.0.7-qtcreator21-win64.zip`。
 2. 打开 **帮助 → 关于插件（About Plugins）→ Install Plugin…**。
 3. 选择这个 zip，按向导完成安装并重启 Qt Creator。
 4. 重启后在 **工具** 菜单中会出现 **请求 AI 代码补全** 与 **QodeComplete 设置...**。
@@ -53,6 +54,7 @@ QodeComplete 是一个 Qt Creator 21 插件，在编辑器中通过 **OpenAI 兼
 | 思考模式（DeepSeek/GLM/Kimi 等） | 自动：只思考不出代码时自动关闭思考重试一次；强制关闭：直接发 `"thinking": {"type": "disabled"}`，最快，推荐补全场景 | 强制关闭 |
 | 推理强度（仅 o1/o3/gpt-5 系列） | 只对 o1/o3/o4/gpt-5/gpt-6 生效（发送 `reasoning_effort`）；补全建议 Minimal/Low。DeepSeek-V4 等请用上面的“思考模式” | Minimal（最快） |
 | 请求超时 (秒) | 连接/读取空闲超时；流式输出每收到一段数据重新计时。思考型模型首段可能超过 10 秒，建议 ≥ 30 | 60 |
+| 注释行跳行补全 | 光标在只含注释的行末时，把补全写到下一行，并在行号旁显示绿色对勾；点击对勾或按 Tab 接受 | 开 |
 
 ### 常见服务商 Base URL
 

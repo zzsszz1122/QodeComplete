@@ -7,8 +7,8 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 | 项 | 值 |
 |---|---|
 | 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
-| 当前版本 | **1.0.6** |
-| 下载 | [Releases](../../releases) → `QodeComplete-1.0.6-qtcreator21-win64.zip` |
+| 当前版本 | **1.0.7** |
+| 下载 | [Releases](../../releases) → `QodeComplete-1.0.7-qtcreator21-win64.zip` |
 | 许可 | GPL-3.0-or-later（含 GPLv3 §7(b) 附加署名条款） |
 
 > 插件与 Qt Creator 版本、编译工具链绑定，不能装进 MinGW 版或其他 Qt Creator 版本。
@@ -24,10 +24,11 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 - 可自定义系统提示词、上下文行数、最大输出 Token、Temperature、超时、附加请求头
 - 设置页内置"测试连接"按钮
 - 1.0.6 起可关闭思考型模型的思考过程，补全延迟从数秒降到约 1 秒
+- 1.0.7 起支持**注释行跳行补全**：光标在只含注释的行末时，补全写到下一行，行号旁出现绿色对勾，点击或按 `Tab` 接受
 
 ## 快速开始
 
-1. 下载 `QodeComplete-1.0.6-qtcreator21-win64.zip`
+1. 下载 `QodeComplete-1.0.7-qtcreator21-win64.zip`
 2. Qt Creator → **帮助 → 关于插件（About Plugins）→ Install Plugin…** → 选择该 zip → 重启
 3. **编辑 → Preferences（选项）→ QodeComplete**，填 Base URL、API Key、模型名，**思考模式选"强制关闭"**
 
@@ -66,6 +67,7 @@ docs/                         教程
 
 | 版本 | 日期 | 变化 |
 |---|---|---|
+| 1.0.7 | 2026-12-21 | 新增"注释行跳行补全"：光标在只含注释的行末时，补全写到下一行，行号旁显示绿色对勾，点击或按 Tab 接受 |
 | 1.0.6 | 2026-12-21 | 修复思考型模型"触发但不补全"与响应慢；新增"思考模式"设置；修复自动触发误判、幽灵文本阻塞、状态栏计数泄漏、SSE 末行丢失 |
 | 1.0.5 | 2026-12-18 | 新增推理强度设置（o1 / o3 / gpt-5 系列） |
 | 1.0.4 | 2026-12-18 | Base URL / 模型名可编辑；设置页改为纵向表单 |

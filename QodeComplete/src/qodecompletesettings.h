@@ -40,6 +40,7 @@ public:
     Utils::IntegerAspect contextLinesBefore{this};
     Utils::IntegerAspect contextLinesAfter{this};
     Utils::IntegerAspect timeoutSec{this};
+    Utils::BoolAspect commentLineJump{this};
 
     // Generation
     Utils::IntegerAspect maxOutputTokens{this};

@@ -105,7 +105,7 @@ jobs:
           Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
           Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.6-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.7-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -113,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.6-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.7-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.6 for Qt Creator 21 (Windows x64)" --notes "Fixes: (1) 'completion triggered but no code / no response' - thinking models such as DeepSeek-V4 spent the whole token budget on reasoning_content and returned empty content; now the plugin detects reasoning-only answers, retries once with thinking disabled, remembers that model and shows a clear message in the Locator output pane on failure. (2) Slow responses - new 'Thinking mode' setting (Auto / Force off) sends thinking:{type:disabled} for DeepSeek/GLM/Kimi/MiniMax/Qwen/Ling models, cutting latency from several seconds to about 1s; auto-falls back if a gateway rejects the field with HTTP 400. (3) Auto-trigger was misread because triggerMode compared translated text instead of the option index. (4) A stale ghost suggestion blocked new requests. (5) Status bar 'generating' counter leaked when a request was superseded. (6) Last SSE line without trailing newline was dropped; timeout floor raised to 15s. Source now lives in this repository."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.7 for Qt Creator 21 (Windows x64)" --notes "New in 1.0.7: jump-line completion. When the cursor sits at the end of a line that only contains a comment, the completion is written on the line below the comment instead of at the cursor, and a green check mark appears in the line-number gutter; click it or press Tab to accept. Toggle it in Settings > QodeComplete > 'Comment line jump completion'. All 1.0.6 fixes are included."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }
