@@ -2,6 +2,8 @@
 
 Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在编辑器里给出灰色"幽灵文本"补全。
 
+**关键词**：Qt Creator AI 补全 / Qt Creator AI 代码补全插件 / AI 补全工具 / AI code completion plugin for Qt Creator / Copilot alternative for Qt Creator（支持 OpenAI、DeepSeek、通义千问、Kimi、Ollama 等 OpenAI 兼容接口）。
+
 | 项 | 值 |
 |---|---|
 | 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
@@ -75,5 +77,5 @@ docs/                         教程
 
 QodeComplete 是 [QodeAssist](https://github.com/Palm1r/QodeAssist)（作者 Petr Mironychev）的修改版本，遵循 GPL-3.0-or-later，并保留 GPLv3 §7(b) 规定的署名条款：分发或修改时必须保留原作者署名、版权声明与项目名 "QodeAssist"。
 
-- 许可全文：[LICENSE](LICENSE)（与 `QodeComplete/LICENSE` 相同）
+- 许可全文：[LICENSE](LICENSE)（GPLv3 全文 + 附加署名条款，与 `QodeComplete/LICENSE` 相同）、[COPYING](COPYING)（标准 GPLv3 全文）
 - 派生关系与改动清单：[QodeComplete/NOTICE.md](QodeComplete/NOTICE.md)

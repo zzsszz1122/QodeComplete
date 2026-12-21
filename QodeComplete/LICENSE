@@ -1,26 +1,3 @@
-===============================================================
-ADDITIONAL TERMS UNDER GPLv3 SECTION 7(b)
-===============================================================
-
-In accordance with Section 7(b) of the GNU General Public License v3.0,
-the following additional attribution term applies to QodeAssist and to QodeComplete
-(a modified version derived from QodeAssist):
-
-  You must preserve all author attributions, copyright notices, and the
-  project name "QodeAssist" in all copies and modified versions,
-  including in source file headers, the plugin metadata
-  (QodeAssist.json.in), and the About dialog or equivalent user-facing
-  identification. Modified versions must be clearly marked as different
-  from the original.
-
-This is a reasonable attribution requirement permitted under GPLv3
-§7(b) and §7(c). It supplements the notice-preservation obligations of
-§4 and §5.
-
-Copyright (C) 2024-2026 Petr Mironychev (QodeAssist)
-Copyright (C) 2026 QodeComplete contributors (modifications)
-===============================================================
-
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
@@ -695,3 +672,27 @@ may consider it more useful to permit linking proprietary applications with
 the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
+
+
+===============================================================
+ADDITIONAL TERMS UNDER GPLv3 SECTION 7(b)
+===============================================================
+
+In accordance with Section 7(b) of the GNU General Public License v3.0,
+the following additional attribution term applies to QodeAssist and to QodeComplete
+(a modified version derived from QodeAssist):
+
+  You must preserve all author attributions, copyright notices, and the
+  project name "QodeAssist" in all copies and modified versions,
+  including in source file headers, the plugin metadata
+  (QodeAssist.json.in), and the About dialog or equivalent user-facing
+  identification. Modified versions must be clearly marked as different
+  from the original.
+
+This is a reasonable attribution requirement permitted under GPLv3
+§7(b) and §7(c). It supplements the notice-preservation obligations of
+§4 and §5.
+
+Copyright (C) 2024-2026 Petr Mironychev (QodeAssist)
+Copyright (C) 2026 QodeComplete contributors (modifications)
+===============================================================
