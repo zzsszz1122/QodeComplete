@@ -30,10 +30,14 @@ public:
         button->setDefault(false);
         button->setFocusPolicy(Qt::TabFocus);
         button->setToolTip(m_tooltip.isEmpty() ? m_buttonText : m_tooltip);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setMinimumHeight(28);
 
+        // Icons use Qt's built-in standard pixmaps, so no extra icon
+        // resources need to be bundled with the plugin.
         if (!m_icon.isNull()) {
             button->setIcon(m_icon);
-            button->setText("");
+            button->setIconSize(QSize(14, 14));
         }
 
         connect(button, &QPushButton::clicked, this, &ButtonAspect::clicked);

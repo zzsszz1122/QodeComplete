@@ -11,15 +11,20 @@
 
 #include <utils/layoutbuilder.h>
 
+#include <QApplication>
 #include <QEventLoop>
+#include <QFont>
+#include <QFrame>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QStyle>
 #include <QTimer>
 
 namespace QodeComplete {
@@ -40,10 +45,6 @@ const char KEY_REQUEST_DELAY[] = "RequestDelayMs";
 const char KEY_CONTEXT_BEFORE[] = "ContextLinesBefore";
 const char KEY_CONTEXT_AFTER[] = "ContextLinesAfter";
 const char KEY_TIMEOUT[] = "TimeoutSec";
-const char KEY_COMMENT_LINE_JUMP[] = "CommentLineJump";
-const char KEY_DEEP_FALLBACK[] = "DeepFallback";
-const char KEY_DEEP_CONTEXT_FILES[] = "DeepContextFiles";
-const char KEY_DEEP_CONTEXT_CHARS[] = "DeepContextChars";
 const char KEY_MAX_TOKENS[] = "MaxOutputTokens";
 const char KEY_TEMPERATURE[] = "Temperature";
 const char KEY_THINKING_MODE[] = "ThinkingMode";
@@ -235,6 +236,7 @@ Settings::Settings()
     enabled.setSettingsKey(GROUP, KEY_ENABLED);
     enabled.setLabelText(Tr::tr("启用 QodeComplete 补全"));
     enabled.setDefaultValue(true);
+    enabled.setToolTip(Tr::tr("关闭后插件不再发起任何补全请求，其余设置保留不变。"));
 
     apiStyle.setSettingsKey(GROUP, KEY_API_STYLE);
     apiStyle.setLabelText(Tr::tr("接口协议"));
@@ -277,12 +279,14 @@ Settings::Settings()
 
     testConnection.m_buttonText = Tr::tr("测试连接");
     testConnection.m_tooltip = Tr::tr("使用当前填写的配置发送一次小请求，检查 Key 和 Base URL 是否可用");
+    testConnection.m_icon = QApplication::style()->standardIcon(QStyle::SP_CommandLink);
     connect(&testConnection, &ButtonAspect::clicked, this, [] {
         TestConnection::run(Core::ICore::dialogParent());
     });
 
     fetchModels.m_buttonText = Tr::tr("获取模型列表");
-    fetchModels.m_tooltip = Tr::tr("从 {Base URL}/models 拉取可用模型，选中后自动填入“模型名称”");
+    fetchModels.m_tooltip = Tr::tr("从 {Base URL}/models 拉取可用模型，选中后自动填入"模型名称"");
+    fetchModels.m_icon = QApplication::style()->standardIcon(QStyle::SP_BrowserReload);
     connect(&fetchModels, &ButtonAspect::clicked, this, [] {
         fetchModelList(Core::ICore::dialogParent());
     });
@@ -323,31 +327,6 @@ Settings::Settings()
     timeoutSec.setToolTip(Tr::tr(
         "连接/读取空闲超时。流式输出时每收到一段数据就重新计时；思考型模型首段"
         "可能超过 10 秒，建议不低于 30 秒。"));
-
-    commentLineJump.setSettingsKey(GROUP, KEY_COMMENT_LINE_JUMP);
-    commentLineJump.setLabelText(Tr::tr("注释行跳行补全"));
-    commentLineJump.setDefaultValue(true);
-    commentLineJump.setToolTip(Tr::tr(
-        "光标停在只含注释的行末时，补全内容写到下一行（而不是光标处），"
-        "并在该行行号旁显示一个绿色对勾：点击对勾或按 Tab 接受。"));
-
-    deepFallback.setSettingsKey(GROUP, KEY_DEEP_FALLBACK);
-    deepFallback.setLabelText(Tr::tr("两次补全无变化后启用跨文件检索 + 思考"));
-    deepFallback.setDefaultValue(true);
-    deepFallback.setToolTip(Tr::tr(
-        "连续两次补全后代码行数没有变化（说明补全没被采纳）时，下一次请求改为：带上同目录相关文件的"
-        "内容作为参考，并允许模型思考（不再关闭思考）。该模式响应约 10 秒。"));
-
-    deepContextFiles.setSettingsKey(GROUP, KEY_DEEP_CONTEXT_FILES);
-    deepContextFiles.setLabelText(Tr::tr("跨文件检索：最多文件数"));
-    deepContextFiles.setRange(0, 20);
-    deepContextFiles.setDefaultValue(5);
-    deepContextFiles.setToolTip(Tr::tr("0 表示不附带其他文件。优先附带当前文件 #include 到的文件。"));
-
-    deepContextChars.setSettingsKey(GROUP, KEY_DEEP_CONTEXT_CHARS);
-    deepContextChars.setLabelText(Tr::tr("跨文件检索：单文件字符上限"));
-    deepContextChars.setRange(500, 20000);
-    deepContextChars.setDefaultValue(4000);
 
     maxOutputTokens.setSettingsKey(GROUP, KEY_MAX_TOKENS);
     maxOutputTokens.setLabelText(Tr::tr("最大输出 Token"));
@@ -399,48 +378,79 @@ Settings::Settings()
 
     setLayouter([this] {
         using namespace Layouting;
+
+        auto sectionNote = [](const QString &text) {
+            auto *label = new QLabel(text);
+            QFont font = label->font();
+            font.setItalic(true);
+            font.setPointSizeF(font.pointSizeF() - 1);
+            label->setFont(font);
+            label->setWordWrap(true);
+            label->setStyleSheet("color: palette(mid);");
+            return label;
+        };
+
+        auto horizontalRule = [] {
+            auto *line = new QFrame;
+            line->setFrameShape(QFrame::HLine);
+            line->setFrameShadow(QFrame::Sunken);
+            return line;
+        };
+
         return Column {
+            // Master switch sits above every group so it reads as the one
+            // control that overrides everything below it, not just another
+            // row inside "API 连接".
+            Row { enabled, st },
+            Space(8),
             Group {
                 title(Tr::tr("API 连接")),
-                Form {
-                    enabled, br,
-                    apiStyle, br,
-                    baseUrl, br,
-                    apiKey, br,
-                    model, br,
-                    Row { fetchModels, st }, br,
-                    extraHeadersJson, br,
-                    Row { testConnection, st }
+                Column {
+                    sectionNote(Tr::tr("配置一次即可，之后一般不需要再改。")),
+                    Form {
+                        apiStyle, br,
+                        baseUrl, br,
+                        apiKey, br,
+                        model, br,
+                        Row { fetchModels, st }, br,
+                        extraHeadersJson, br,
+                        Row { testConnection, st }
+                    }
                 }
             },
             Group {
                 title(Tr::tr("触发与上下文")),
-                Form {
-                    triggerMode, br,
-                    triggerChars, br,
-                    requestDelayMs, br,
-                    contextLinesBefore, br,
-                    contextLinesAfter, br,
-                    timeoutSec, br,
-                    commentLineJump, br,
-                    deepFallback, br,
-                    deepContextFiles, br,
-                    deepContextChars
+                Column {
+                    sectionNote(Tr::tr("控制补全何时发起、取多少上下文，影响响应速度。")),
+                    Form {
+                        triggerMode, br,
+                        triggerChars, br,
+                        requestDelayMs, br,
+                        contextLinesBefore, br,
+                        contextLinesAfter, br,
+                        timeoutSec
+                    }
                 }
             },
             Group {
                 title(Tr::tr("生成参数")),
-                Form {
-                    maxOutputTokens, br,
-                    temperature, br,
-                    thinkingMode, br,
-                    reasoningEffort
+                Column {
+                    sectionNote(Tr::tr("控制模型输出的长度与风格，推理模型另有专属选项。")),
+                    Form {
+                        maxOutputTokens, br,
+                        temperature, br,
+                        thinkingMode, br,
+                        reasoningEffort
+                    }
                 }
             },
             Group {
                 title(Tr::tr("系统提示词")),
                 Column { systemPrompt }
             },
+            Space(12),
+            horizontalRule(),
+            Space(6),
             aboutText,
             st
         };
