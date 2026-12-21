@@ -285,7 +285,7 @@ Settings::Settings()
     });
 
     fetchModels.m_buttonText = Tr::tr("获取模型列表");
-    fetchModels.m_tooltip = Tr::tr("从 {Base URL}/models 拉取可用模型，选中后自动填入"模型名称"");
+    fetchModels.m_tooltip = Tr::tr("从 {Base URL}/models 拉取可用模型，选中后自动填入\"模型名称\"");
     fetchModels.m_icon = QApplication::style()->standardIcon(QStyle::SP_BrowserReload);
     connect(&fetchModels, &ButtonAspect::clicked, this, [] {
         fetchModelList(Core::ICore::dialogParent());
