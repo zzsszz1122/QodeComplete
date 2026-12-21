@@ -50,7 +50,7 @@ private:
                          const QString &text,
                          int requestPosition,
                          bool jump,
-                         int anchor,
+                         int jumpAnchor,
                          int markLine);
     void cancelRunningRequest(TextEditor::TextEditorWidget *editor);
     void dropRunningRequestById(quint64 requestId);

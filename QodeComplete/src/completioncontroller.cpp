@@ -484,7 +484,7 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
                                           const QString &rawText,
                                           int requestPosition,
                                           bool jump,
-                                          int anchor,
+                                          int jumpAnchor,
                                           int markLine)
 {
     const MultiTextCursor cursors = editor->multiTextCursor();
@@ -495,11 +495,11 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
 
     if (jump) {
         // The user must not have typed or moved while the request was in flight.
-        if (anchor < 0 || currentPosition != requestPosition)
+        if (jumpAnchor < 0 || currentPosition != requestPosition)
             return;
 
-        const QTextBlock block = editor->document()->findBlock(anchor);
-        if (!block.isValid() || block.position() + block.text().size() != anchor)
+        const QTextBlock block = editor->document()->findBlock(jumpAnchor);
+        if (!block.isValid() || block.position() + block.text().size() != jumpAnchor)
             return;
 
         QString completionText = TextProcessor::clean(rawText, QString());
@@ -519,7 +519,7 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
         }
 
         const Text::Position anchorPosition
-            = Text::Position::fromPositionInDocument(editor->document(), anchor);
+            = Text::Position::fromPositionInDocument(editor->document(), jumpAnchor);
         const TextSuggestion::Data suggestion{Text::Range{anchorPosition, anchorPosition},
                                               anchorPosition,
                                               QLatin1Char('\n') + completionText};
