@@ -72,7 +72,7 @@ void CompletionEngine::applyHeaders(QNetworkRequest &request) const
     const auto headers = s.extraHeaders();
     for (auto it = headers.constBegin(); it != headers.constEnd(); ++it)
         request.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
-    request.setTransferTimeout(std::chrono::seconds(std::max(s.timeoutSec(), 15)));
+    request.setTransferTimeout(std::chrono::seconds(std::max<qint64>(s.timeoutSec(), 15)));
 }
 
 QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
