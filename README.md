@@ -1,0 +1,79 @@
+# QodeComplete
+
+Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在编辑器里给出灰色"幽灵文本"补全。
+
+| 项 | 值 |
+|---|---|
+| 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
+| 当前版本 | **1.0.6** |
+| 下载 | [Releases](../../releases) → `QodeComplete-1.0.6-qtcreator21-win64.zip` |
+| 许可 | GPL-3.0-or-later（含 GPLv3 §7(b) 附加署名条款） |
+
+> 插件与 Qt Creator 版本、编译工具链绑定，不能装进 MinGW 版或其他 Qt Creator 版本。
+
+## 功能
+
+- 输入过程中自动请求模型，补全内容以灰色幽灵文本显示在光标后
+- 手动触发 `Alt+\`；`Tab` 采纳整段，`Alt+→` 逐词采纳，`Esc` 取消
+- 可配置 Base URL、API Key、模型名，支持任意 OpenAI 兼容服务（Chat Completions 与 Responses 两种协议）
+- 一键从 `{Base URL}/models` 拉取模型列表并填入模型名
+- 流式输出（SSE），同时兼容不支持流式的中转站
+- 自动识别语言（C++ / QML / C / Python / JavaScript / Rust / Java / CMake 等）
+- 可自定义系统提示词、上下文行数、最大输出 Token、Temperature、超时、附加请求头
+- 设置页内置"测试连接"按钮
+- 1.0.6 起可关闭思考型模型的思考过程，补全延迟从数秒降到约 1 秒
+
+## 快速开始
+
+1. 下载 `QodeComplete-1.0.6-qtcreator21-win64.zip`
+2. Qt Creator → **帮助 → 关于插件（About Plugins）→ Install Plugin…** → 选择该 zip → 重启
+3. **编辑 → Preferences（选项）→ QodeComplete**，填 Base URL、API Key、模型名，**思考模式选"强制关闭"**
+
+详细步骤见 [docs/安装教程.md](docs/安装教程.md) 与 [docs/配置教程.md](docs/配置教程.md)。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [安装教程](docs/安装教程.md) | 三种安装方式、验证、卸载、安装失败排查 |
+| [配置教程](docs/配置教程.md) | 全部设置项、推荐"最快配置"、常见服务商 Base URL、模型选择与实测延迟 |
+| [常见问题](docs/常见问题.md) | 触发不补全、响应慢、自动触发失效、422 / 400 / 429 报错等 |
+| [从源码构建](docs/从源码构建.md) | GitHub Actions 云端构建（推荐）与本地构建 |
+| [项目结构](docs/项目结构.md) | 目录说明、请求链路、关键设计 |
+
+插件包内另附一份 `QodeComplete/README.md`，随 zip 一起分发。
+
+## 仓库结构
+
+```
+.github/workflows/build.yml   云端构建 + 自动发布 release
+QodeComplete/                 插件源码（CMake + Qt Creator 插件）
+  CMakeLists.txt
+  QodeComplete.json.in        插件元数据（版本号在这里）
+  src/                        6 个 .cpp + 6 个 .h
+  README.md                   随 zip 分发的说明
+  LICENSE / NOTICE.md         许可与派生声明
+docs/                         教程
+```
+
+## 从源码构建
+
+推送到 `main` 即触发 GitHub Actions：windows-2022 + MSVC 2022 + Qt 6.8.3 + Qt Creator 21.0.0 源码，只编译 `Core` 与 `TextEditor`，产物打包为 zip 并自动创建 release（tag `v1.0.<run_number>`）。详见 [docs/从源码构建.md](docs/从源码构建.md)。
+
+## 版本
+
+| 版本 | 日期 | 变化 |
+|---|---|---|
+| 1.0.6 | 2026-12-21 | 修复思考型模型"触发但不补全"与响应慢；新增"思考模式"设置；修复自动触发误判、幽灵文本阻塞、状态栏计数泄漏、SSE 末行丢失 |
+| 1.0.5 | 2026-12-18 | 新增推理强度设置（o1 / o3 / gpt-5 系列） |
+| 1.0.4 | 2026-12-18 | Base URL / 模型名可编辑；设置页改为纵向表单 |
+| 1.0.3 | 2026-12-18 | 新增"获取模型列表"按钮；测试连接读取未保存的界面值 |
+| 1.0.2 | 2026-12-18 | 流式测试、store=false、gpt-6 推理识别、token 下限 |
+| 1.0.1 | 2026-12-18 | 修复设置页空白 |
+
+## 许可与致谢
+
+QodeComplete 是 [QodeAssist](https://github.com/Palm1r/QodeAssist)（作者 Petr Mironychev）的修改版本，遵循 GPL-3.0-or-later，并保留 GPLv3 §7(b) 规定的署名条款：分发或修改时必须保留原作者署名、版权声明与项目名 "QodeAssist"。
+
+- 许可全文：[LICENSE](LICENSE)（与 `QodeComplete/LICENSE` 相同）
+- 派生关系与改动清单：[QodeComplete/NOTICE.md](QodeComplete/NOTICE.md)

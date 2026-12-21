@@ -3,6 +3,9 @@
 QodeComplete 是一个 Qt Creator 21 插件，在编辑器中通过 **OpenAI 兼容 API** 自动补全代码。
 它基于 GitHub 开源项目 [QodeAssist](https://github.com/Palm1r/QodeAssist)（作者 Petr Mironychev）的补全架构修改开发，只保留了代码补全这一项核心功能，并针对 Qt Creator 21 做了适配。
 
+> 更完整的教程（安装、配置、常见问题、从源码构建、项目结构）见仓库的 `docs/` 目录：
+> <https://github.com/zzsszz1122/QodeComplete/tree/main/docs>
+
 ## 功能
 
 - **自动补全**：输入过程中自动请求模型，补全内容以灰色"幽灵文本"显示在光标后

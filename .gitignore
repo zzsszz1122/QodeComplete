@@ -1,0 +1,21 @@
+# Build output
+build/
+build-*/
+cmake-build-*/
+plugin-build/
+qtc-build/
+
+# Qt Creator / CMake user files
+*.user
+*.user.*
+CMakeLists.txt.user*
+.qtcreator/
+
+# Editors
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
