@@ -17,8 +17,11 @@
 #include <texteditor/texteditor.h>
 #include <texteditor/textmark.h>
 
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QIcon>
+#include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextCursor>
 
@@ -356,6 +359,7 @@ void CompletionController::scheduleRequest(TextEditor::TextEditorWidget *editor)
         connect(editor, &QObject::destroyed, this, [this, editor]() {
             delete m_debounceTimers.take(editor);
             m_runningRequests.remove(editor);
+            m_escalation.remove(editor);
         });
         m_debounceTimers.insert(editor, timer);
     }
@@ -420,6 +424,14 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
         input.suffix = textAfter(editor->document(), position, s.contextLinesAfter());
     }
 
+    // Two completions in a row without any new line: the cheap request is not
+    // helping, so escalate to cross-file context plus thinking.
+    const EscalationState &state = m_escalation[editor];
+    if (s.deepFallback() && state.unchanged >= 2) {
+        input.deep = true;
+        input.extraContext = collectRelatedContext(editor);
+    }
+
     const quint64 requestId = ++m_lastRequestId;
     m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine});
     m_requestEditors.insert(requestId, editor);
@@ -455,6 +467,7 @@ void CompletionController::handleCompletionReady(quint64 requestId, const QStrin
 
     emit requestFinished(requestId);
     applyCompletion(editor, text, running.position, running.jump, running.anchor, running.markLine);
+    updateEscalation(editor);
 }
 
 void CompletionController::handleCompletionFailed(quint64 requestId, const QString &error)
@@ -584,6 +597,7 @@ void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)
     const QMetaObject::Connection connection
         = connect(editor, &QObject::destroyed, this, [this, editor]() {
               m_editorDestroyedConnections.remove(editor);
+              m_escalation.remove(editor);
               TextEditor::TextMark *mark = m_jumpMarks.take(editor);
               if (mark)
                   delete mark;
@@ -648,6 +662,75 @@ void CompletionController::pruneJumpMarks()
 
     if (m_jumpMarks.isEmpty())
         m_markWatch.stop();
+}
+
+void CompletionController::updateEscalation(TextEditor::TextEditorWidget *editor)
+{
+    EscalationState &state = m_escalation[editor];
+    const int blocks = editor->document()->blockCount();
+    if (state.lastBlockCount >= 0 && blocks == state.lastBlockCount)
+        ++state.unchanged;
+    else
+        state.unchanged = 0;
+    state.lastBlockCount = blocks;
+}
+
+QString CompletionController::collectRelatedContext(TextEditor::TextEditorWidget *editor) const
+{
+    const Settings &s = settings();
+    const int maxFiles = static_cast<int>(s.deepContextFiles());
+    const int maxChars = static_cast<int>(s.deepContextChars());
+    if (maxFiles <= 0 || maxChars <= 0)
+        return {};
+
+    const QFileInfo own(editor->textDocument()->filePath().toString());
+    const QDir dir(own.absolutePath());
+    if (own.fileName().isEmpty() || !dir.exists())
+        return {};
+
+    // Files included by the current document come first.
+    QStringList mentioned;
+    static const QRegularExpression includeRe(
+        QStringLiteral("#\\s*include\\s*[<\"]([^\">]+)[>\"]"));
+    QRegularExpressionMatchIterator it
+        = includeRe.globalMatch(editor->document()->toPlainText());
+    while (it.hasNext())
+        mentioned << QFileInfo(it.next().captured(1)).fileName();
+
+    const QString suffix = own.suffix();
+    QStringList primary;
+    QStringList secondary;
+    const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+    for (const QFileInfo &info : entries) {
+        if (info.fileName() == own.fileName())
+            continue;
+        if (mentioned.contains(info.fileName()))
+            primary << info.absoluteFilePath();
+        else if (!suffix.isEmpty() && info.suffix().compare(suffix, Qt::CaseInsensitive) == 0)
+            secondary << info.absoluteFilePath();
+    }
+
+    QStringList chosen = primary + secondary;
+    if (chosen.size() > maxFiles)
+        chosen = chosen.mid(0, maxFiles);
+
+    constexpr int kTotalBudget = 20000;
+    QString context;
+    const QStringList paths = chosen;
+    for (const QString &path : paths) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        const QString content = QString::fromUtf8(file.read(maxChars));
+        if (content.trimmed().isEmpty())
+            continue;
+        const QString entry
+            = QStringLiteral("=== %1 ===\n%2\n").arg(QFileInfo(path).fileName(), content);
+        if (context.size() + entry.size() > kTotalBudget)
+            break;
+        context += entry;
+    }
+    return context;
 }
 
 void CompletionController::cancelRunningRequest(TextEditor::TextEditorWidget *editor)

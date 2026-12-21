@@ -41,6 +41,9 @@ public:
     Utils::IntegerAspect contextLinesAfter{this};
     Utils::IntegerAspect timeoutSec{this};
     Utils::BoolAspect commentLineJump{this};
+    Utils::BoolAspect deepFallback{this};
+    Utils::IntegerAspect deepContextFiles{this};
+    Utils::IntegerAspect deepContextChars{this};
 
     // Generation
     Utils::IntegerAspect maxOutputTokens{this};

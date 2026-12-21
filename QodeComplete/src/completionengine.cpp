@@ -26,6 +26,10 @@ QString buildUserMessage(const CompletionInput &input)
     QString message;
     if (!input.language.isEmpty())
         message += QStringLiteral("Language: %1\n\n").arg(input.language);
+    if (!input.extraContext.isEmpty()) {
+        message += QStringLiteral("Related project files (reference only, never repeat them):\n%1\n\n")
+                       .arg(input.extraContext);
+    }
     message += input.prefix + QStringLiteral("<cursor>") + input.suffix;
     return message;
 }
@@ -85,7 +89,8 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // The non-standard "thinking" switch is only sent for models known to accept
     // it (DeepSeek / GLM / Kimi / MiniMax style) and never for o-series / gpt-5
     // models, which always think and reject unknown parameters.
-    const bool sendThinkingSwitch = disableThinking && !reasoning && s.canDisableThinking();
+    const bool sendThinkingSwitch = !input.deep && disableThinking && !reasoning
+                                    && s.canDisableThinking();
     const QString system = s.systemPrompt().trimmed();
     const QString user = buildUserMessage(input);
 
@@ -96,12 +101,14 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // Reasoning models spend output tokens on thinking first; too small a cap
     // would leave no room for the actual completion text.
     qint64 cap = s.maxOutputTokens();
+    if (input.deep)
+        cap = std::max<qint64>(cap, 2048);
     if (reasoning)
         cap = std::max<qint64>(cap, 1024);
     else if (sendThinkingSwitch)
         cap = std::max<qint64>(cap, 512);
     if (bumpTokens)
-        cap = std::max<qint64>(cap, 1024);
+        cap = std::max<qint64>(cap, input.deep ? 4096 : 1024);
     const int maxTokens = static_cast<int>(cap);
     // o-series / gpt-5 models always think; the thinking switch does not apply to
     // them, so their reasoning_effort is kept as configured.
@@ -153,7 +160,8 @@ void CompletionEngine::request(quint64 requestId, const CompletionInput &input)
         return;
     }
 
-    const bool disableThinking = s.thinkingDisabled() || m_thinkingDisabledModels.contains(model);
+    const bool disableThinking = !input.deep
+                                 && (s.thinkingDisabled() || m_thinkingDisabledModels.contains(model));
     startRequest(requestId, input, disableThinking, false);
 }
 
@@ -482,6 +490,11 @@ void CompletionEngine::finalize(quint64 id,
     const QString model = s.model().trimmed();
 
     if (text.trimmed().isEmpty()) {
+        // Deep mode keeps thinking on: give the model more room before giving up.
+        if (input.deep && !retried) {
+            startRequest(id, input, false, true);
+            return;
+        }
         // The model spent the whole answer budget on its chain of thought and
         // never produced code. Retry once with thinking switched off.
         if (reasoningChars > 0 && !thinkingDisabled && !retried && s.canDisableThinking()) {

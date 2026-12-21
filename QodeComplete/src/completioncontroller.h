@@ -58,6 +58,8 @@ private:
     void addJumpMark(TextEditor::TextEditorWidget *editor, int lineNumber);
     void clearJumpMark(TextEditor::TextEditorWidget *editor);
     void pruneJumpMarks();
+    void updateEscalation(TextEditor::TextEditorWidget *editor);
+    QString collectRelatedContext(TextEditor::TextEditorWidget *editor) const;
 
     struct RunningRequest
     {
@@ -66,6 +68,13 @@ private:
         bool jump = false;
         int anchor = -1;
         int markLine = -1;
+    };
+
+    // Counts completions that did not change the number of lines in the document.
+    struct EscalationState
+    {
+        int lastBlockCount = -1;
+        int unchanged = 0;
     };
 
     CompletionEngine *m_engine = nullptr;
@@ -77,6 +86,7 @@ private:
     QHash<TextEditor::TextEditorWidget *, RunningRequest> m_runningRequests;
     QHash<quint64, QPointer<TextEditor::TextEditorWidget>> m_requestEditors;
     QHash<TextEditor::TextEditorWidget *, TextEditor::TextMark *> m_jumpMarks;
+    QHash<TextEditor::TextEditorWidget *, EscalationState> m_escalation;
     QTimer m_markWatch;
     quint64 m_lastRequestId = 0;
     int m_recentCharCount = 0;

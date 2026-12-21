@@ -25,6 +25,10 @@ struct CompletionInput
     QString language;
     QString prefix;
     QString suffix;
+    // Content of related project files, only filled in deep mode.
+    QString extraContext;
+    // Deep mode: cross-file context and thinking left enabled (slower, ~10 s).
+    bool deep = false;
 };
 
 class CompletionEngine : public QObject

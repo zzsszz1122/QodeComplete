@@ -105,7 +105,7 @@ jobs:
           Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
           Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.7-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.8-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -113,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.7-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.8-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.7 for Qt Creator 21 (Windows x64)" --notes "New in 1.0.7: jump-line completion. When the cursor sits at the end of a line that only contains a comment, the completion is written on the line below the comment instead of at the cursor, and a green check mark appears in the line-number gutter; click it or press Tab to accept. Toggle it in Settings > QodeComplete > 'Comment line jump completion'. All 1.0.6 fixes are included."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.8 for Qt Creator 21 (Windows x64)" --notes "New in 1.0.8: deep fallback. When two completions in a row leave the number of lines unchanged, the next request escalates: related files from the same directory (files reached through #include first) are attached as reference context and the model is allowed to think instead of having thinking switched off. Expect roughly 10 seconds for such a request. Toggle it in Settings > QodeComplete > 'Deep fallback after two unchanged completions'; the number of files and the per-file character limit are configurable. All 1.0.7 features (jump-line completion for comment lines) are included."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }

@@ -41,6 +41,9 @@ const char KEY_CONTEXT_BEFORE[] = "ContextLinesBefore";
 const char KEY_CONTEXT_AFTER[] = "ContextLinesAfter";
 const char KEY_TIMEOUT[] = "TimeoutSec";
 const char KEY_COMMENT_LINE_JUMP[] = "CommentLineJump";
+const char KEY_DEEP_FALLBACK[] = "DeepFallback";
+const char KEY_DEEP_CONTEXT_FILES[] = "DeepContextFiles";
+const char KEY_DEEP_CONTEXT_CHARS[] = "DeepContextChars";
 const char KEY_MAX_TOKENS[] = "MaxOutputTokens";
 const char KEY_TEMPERATURE[] = "Temperature";
 const char KEY_THINKING_MODE[] = "ThinkingMode";
@@ -328,6 +331,24 @@ Settings::Settings()
         "光标停在只含注释的行末时，补全内容写到下一行（而不是光标处），"
         "并在该行行号旁显示一个绿色对勾：点击对勾或按 Tab 接受。"));
 
+    deepFallback.setSettingsKey(GROUP, KEY_DEEP_FALLBACK);
+    deepFallback.setLabelText(Tr::tr("两次补全无变化后启用跨文件检索 + 思考"));
+    deepFallback.setDefaultValue(true);
+    deepFallback.setToolTip(Tr::tr(
+        "连续两次补全后代码行数没有变化（说明补全没被采纳）时，下一次请求改为：带上同目录相关文件的"
+        "内容作为参考，并允许模型思考（不再关闭思考）。该模式响应约 10 秒。"));
+
+    deepContextFiles.setSettingsKey(GROUP, KEY_DEEP_CONTEXT_FILES);
+    deepContextFiles.setLabelText(Tr::tr("跨文件检索：最多文件数"));
+    deepContextFiles.setRange(0, 20);
+    deepContextFiles.setDefaultValue(5);
+    deepContextFiles.setToolTip(Tr::tr("0 表示不附带其他文件。优先附带当前文件 #include 到的文件。"));
+
+    deepContextChars.setSettingsKey(GROUP, KEY_DEEP_CONTEXT_CHARS);
+    deepContextChars.setLabelText(Tr::tr("跨文件检索：单文件字符上限"));
+    deepContextChars.setRange(500, 20000);
+    deepContextChars.setDefaultValue(4000);
+
     maxOutputTokens.setSettingsKey(GROUP, KEY_MAX_TOKENS);
     maxOutputTokens.setLabelText(Tr::tr("最大输出 Token"));
     maxOutputTokens.setRange(16, 8192);
@@ -401,7 +422,10 @@ Settings::Settings()
                     contextLinesBefore, br,
                     contextLinesAfter, br,
                     timeoutSec, br,
-                    commentLineJump
+                    commentLineJump, br,
+                    deepFallback, br,
+                    deepContextFiles, br,
+                    deepContextChars
                 }
             },
             Group {
