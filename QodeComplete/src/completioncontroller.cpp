@@ -1,0 +1,472 @@
+// Copyright (C) 2026 QodeComplete contributors
+// Derived from QodeAssist (CodeCompletionController) — Copyright (C) 2024-2026 Petr Mironychev
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "completioncontroller.h"
+
+#include "completionengine.h"
+#include "llmsuggestion.h"
+#include "qodecompletesettings.h"
+#include "textprocessor.h"
+#include "tr.h"
+
+#include <coreplugin/editormanager/documentmodel.h>
+#include <coreplugin/editormanager/editormanager.h>
+#include <coreplugin/messagemanager.h>
+#include <texteditor/textdocument.h>
+#include <texteditor/texteditor.h>
+
+#include <QFileInfo>
+#include <QTextBlock>
+#include <QTextCursor>
+
+using namespace Utils;
+using namespace TextEditor;
+using namespace Core;
+
+namespace QodeComplete {
+
+namespace {
+
+constexpr int kMaxContextChars = 60000;
+
+bool isIdentifierChar(QChar c)
+{
+    return c.isLetterOrNumber() || c == QLatin1Char('_');
+}
+
+// The cursor sits between two identifier characters: fo<cursor>o. Native completion
+// handles this better, and LLM output here is usually noise.
+bool isInsideIdentifier(const QTextCursor &cursor)
+{
+    const QTextBlock block = cursor.block();
+    const int col = cursor.positionInBlock();
+    const QString text = block.text();
+    if (col <= 0 || col > text.size())
+        return false;
+    return isIdentifierChar(text.at(col - 1)) && col < text.size() && isIdentifierChar(text.at(col));
+}
+
+// The line only contains whitespace so far: the user just started a new statement.
+bool isFreshIndentedLine(const QTextCursor &cursor)
+{
+    const int col = cursor.positionInBlock();
+    if (col == 0)
+        return false;
+    const QString leftText = cursor.block().text().left(col);
+    for (const QChar &ch : leftText) {
+        if (!ch.isSpace())
+            return false;
+    }
+    return true;
+}
+
+// Right after a character that strongly suggests "code continues here".
+bool isAfterEagerTrigger(const QTextCursor &cursor)
+{
+    const QString text = cursor.block().text().left(cursor.positionInBlock());
+    if (text.isEmpty())
+        return false;
+    static const QString triggers = QStringLiteral("{(=;:,>[");
+    return triggers.contains(text.at(text.size() - 1));
+}
+
+bool isManualOnly()
+{
+    // SelectionAspect stores the option index; comparing translated display
+    // strings silently broke auto-trigger as soon as the label changed.
+    return settings().triggerMode() != 0;
+}
+
+QString languageForDocument(const TextDocument *document)
+{
+    const QString mimeType = document->mimeType();
+    const QString suffix = QFileInfo(document->filePath().toUrlishString()).suffix().toLower();
+
+    if (mimeType.contains("qml") || suffix == QLatin1String("qml"))
+        return "QML";
+    if (mimeType.contains("c++") || suffix == QLatin1String("cpp") || suffix == QLatin1String("cc")
+        || suffix == QLatin1String("cxx") || suffix == QLatin1String("hpp")
+        || suffix == QLatin1String("hh") || suffix == QLatin1String("hxx")) {
+        return "C++";
+    }
+    if (mimeType.contains("csrc") || suffix == QLatin1String("c") || suffix == QLatin1String("h"))
+        return "C";
+    if (mimeType.contains("python") || suffix == QLatin1String("py"))
+        return "Python";
+    if (mimeType.contains("javascript") || suffix == QLatin1String("js"))
+        return "JavaScript";
+    if (mimeType.contains("rust") || suffix == QLatin1String("rs"))
+        return "Rust";
+    if (mimeType.contains("java") || suffix == QLatin1String("java"))
+        return "Java";
+    if (mimeType.contains("cmake") || suffix == QLatin1String("cmake"))
+        return "CMake";
+    if (!suffix.isEmpty())
+        return suffix;
+    return "plaintext";
+}
+
+// Text of the lines before the cursor (including the current line up to the cursor).
+QString textBefore(const QTextDocument *document, int position, int lines)
+{
+    const QTextBlock cursorBlock = document->findBlock(position);
+    QTextBlock block = cursorBlock;
+    QStringList linesOut;
+    linesOut.prepend(cursorBlock.text().left(position - cursorBlock.position()));
+    int count = 1;
+    while (block.previous().isValid() && count < lines) {
+        block = block.previous();
+        linesOut.prepend(block.text());
+        ++count;
+    }
+    QString result = linesOut.join(QLatin1Char('\n'));
+    if (result.size() > kMaxContextChars)
+        result = result.right(kMaxContextChars);
+    return result;
+}
+
+// Text after the cursor limited to the given number of lines.
+QString textAfter(const QTextDocument *document, int position, int lines)
+{
+    const QTextBlock cursorBlock = document->findBlock(position);
+    QStringList linesOut;
+    linesOut.append(cursorBlock.text().mid(position - cursorBlock.position()));
+    QTextBlock block = cursorBlock;
+    int count = 1;
+    while (block.next().isValid() && count < lines) {
+        block = block.next();
+        linesOut.append(block.text());
+        ++count;
+    }
+    QString result = linesOut.join(QLatin1Char('\n'));
+    if (result.size() > kMaxContextChars)
+        result = result.left(kMaxContextChars);
+    return result;
+}
+
+} // namespace
+
+CompletionController::CompletionController(CompletionEngine *engine, QObject *parent)
+    : QObject(parent)
+    , m_engine(engine)
+{
+    connect(m_engine,
+            &CompletionEngine::completionReady,
+            this,
+            &CompletionController::handleCompletionReady);
+    connect(m_engine,
+            &CompletionEngine::completionFailed,
+            this,
+            &CompletionController::handleCompletionFailed);
+
+    m_documentOpenedConnection = connect(
+        EditorManager::instance(), &EditorManager::documentOpened, this, [this](IDocument *doc) {
+            if (auto *textDocument = qobject_cast<TextDocument *>(doc))
+                openDocument(textDocument);
+        });
+    m_documentClosedConnection = connect(
+        EditorManager::instance(), &EditorManager::documentClosed, this, [this](IDocument *doc) {
+            if (auto *textDocument = qobject_cast<TextDocument *>(doc))
+                closeDocument(textDocument);
+        });
+
+    for (IDocument *doc : DocumentModel::openedDocuments()) {
+        if (auto *textDocument = qobject_cast<TextDocument *>(doc))
+            openDocument(textDocument);
+    }
+}
+
+CompletionController::~CompletionController()
+{
+    disconnect(m_documentOpenedConnection);
+    disconnect(m_documentClosedConnection);
+    for (auto it = m_documentConnections.constBegin(); it != m_documentConnections.constEnd(); ++it)
+        disconnect(it.value());
+    qDeleteAll(m_debounceTimers);
+}
+
+void CompletionController::openDocument(TextEditor::TextDocument *document)
+{
+    if (m_documentConnections.contains(document))
+        return;
+
+    const QMetaObject::Connection connection = connect(
+        document,
+        &TextDocument::contentsChangedWithPosition,
+        this,
+        [this, document](int position, int charsRemoved, int charsAdded) {
+            handleDocumentChanged(document, position, charsRemoved, charsAdded);
+        });
+
+    m_documentConnections.insert(document, connection);
+
+    // Esc cancels a running request and hides the progress indicator.
+    const QList<BaseTextEditor *> editors = BaseTextEditor::textEditorsForDocument(document);
+    for (BaseTextEditor *editor : editors) {
+        if (auto *widget = editor->editorWidget())
+            widget->installEventFilter(this);
+    }
+}
+
+void CompletionController::closeDocument(TextEditor::TextDocument *document)
+{
+    const auto it = m_documentConnections.find(document);
+    if (it == m_documentConnections.end())
+        return;
+    disconnect(it.value());
+    m_documentConnections.erase(it);
+}
+
+void CompletionController::handleDocumentChanged(TextEditor::TextDocument *document,
+                                                 int position,
+                                                 int charsRemoved,
+                                                 int charsAdded)
+{
+    const Settings &s = settings();
+
+    if (!s.enabled() || isManualOnly())
+        return;
+
+    auto *textEditor = BaseTextEditor::currentTextEditor();
+    if (!textEditor || textEditor->document() != document)
+        return;
+
+    TextEditorWidget *widget = textEditor->editorWidget();
+    if (!widget || widget->isReadOnly() || widget->multiTextCursor().hasMultipleCursors())
+        return;
+
+    if (widget->textCursor().hasSelection())
+        return;
+
+    const int cursorPosition = widget->textCursor().position();
+    if (cursorPosition < position || cursorPosition > position + charsAdded)
+        return;
+
+    if (charsRemoved > 0 || charsAdded <= 0) {
+        m_recentCharCount = 0;
+        return;
+    }
+
+    QTextCursor cursor = widget->textCursor();
+    cursor.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, 1);
+    const QString lastChar = cursor.selectedText();
+    if (lastChar.isEmpty())
+        return;
+
+    const QChar lastCh = lastChar.at(0);
+    const bool isNewline = lastCh == QLatin1Char('\n') || lastCh == QChar::ParagraphSeparator
+                           || lastCh == QChar::LineSeparator;
+
+    if (isNewline) {
+        m_recentCharCount = 0;
+        // A fresh line is the most natural moment for a completion.
+        scheduleRequest(widget);
+        return;
+    }
+
+    if (isInsideIdentifier(widget->textCursor()))
+        return;
+
+    if (!lastCh.isSpace())
+        m_recentCharCount += charsAdded;
+
+    const bool eager = isFreshIndentedLine(widget->textCursor())
+                       || isAfterEagerTrigger(widget->textCursor());
+    if (eager || m_recentCharCount >= s.triggerChars())
+        scheduleRequest(widget);
+}
+
+void CompletionController::scheduleRequest(TextEditor::TextEditorWidget *editor)
+{
+    // One single shot timer per editor so that fast typists do not trigger a
+    // request for every keystroke.
+    QTimer *timer = m_debounceTimers.value(editor);
+    if (!timer) {
+        timer = new QTimer(this);
+        timer->setSingleShot(true);
+        const QPointer<TextEditorWidget> guard(editor);
+        connect(timer, &QTimer::timeout, this, [this, guard]() {
+            if (!guard)
+                return;
+            if (guard->isReadOnly() || guard->textCursor().hasSelection())
+                return;
+            requestCompletions(guard);
+        });
+        connect(editor, &QObject::destroyed, this, [this, editor]() {
+            delete m_debounceTimers.take(editor);
+            m_runningRequests.remove(editor);
+        });
+        m_debounceTimers.insert(editor, timer);
+    }
+
+    m_recentCharCount = 0;
+    timer->start(settings().requestDelayMs());
+}
+
+void CompletionController::requestCompletions(TextEditor::TextEditorWidget *editor)
+{
+    const Settings &s = settings();
+    if (!s.enabled())
+        return;
+
+    MultiTextCursor cursor = editor->multiTextCursor();
+    if (cursor.hasMultipleCursors() || cursor.hasSelection())
+        return;
+
+    // A stale ghost suggestion from the previous request must not block a new one.
+    if (editor->suggestionVisible())
+        editor->clearSuggestion();
+
+    cancelRunningRequest(editor);
+
+    const int position = cursor.mainCursor().position();
+    const auto *textDocument = editor->textDocument();
+
+    CompletionInput input;
+    input.filePath = textDocument->filePath().toUrlishString();
+    input.language = languageForDocument(textDocument);
+    input.prefix = textBefore(editor->document(), position, s.contextLinesBefore());
+    input.suffix = textAfter(editor->document(), position, s.contextLinesAfter());
+
+    const quint64 requestId = ++m_lastRequestId;
+    m_runningRequests.insert(editor, RunningRequest{requestId, position});
+    m_requestEditors.insert(requestId, editor);
+
+    emit requestStarted(requestId);
+    m_engine->request(requestId, input);
+}
+
+void CompletionController::handleCompletionReady(quint64 requestId, const QString &text)
+{
+    const auto editorIt = m_requestEditors.find(requestId);
+    if (editorIt == m_requestEditors.end())
+        return;
+
+    const QPointer<TextEditorWidget> editor = editorIt.value();
+    m_requestEditors.erase(editorIt);
+
+    if (!editor) {
+        dropRunningRequestById(requestId);
+        emit requestFinished(requestId);
+        return;
+    }
+
+    auto runningIt = m_runningRequests.find(editor);
+    if (runningIt == m_runningRequests.end() || runningIt.value().id != requestId) {
+        // The request was superseded or cancelled; always balance requestStarted.
+        emit requestFinished(requestId);
+        return;
+    }
+
+    const int requestPosition = runningIt.value().position;
+    m_runningRequests.erase(runningIt);
+
+    emit requestFinished(requestId);
+    applyCompletion(editor, text, requestPosition);
+}
+
+void CompletionController::handleCompletionFailed(quint64 requestId, const QString &error)
+{
+    const auto editorIt = m_requestEditors.find(requestId);
+    if (editorIt == m_requestEditors.end())
+        return;
+
+    m_requestEditors.erase(editorIt);
+    dropRunningRequestById(requestId);
+    emit requestFinished(requestId);
+
+    MessageManager::writeDisrupting(Tr::tr("QodeComplete：%1").arg(error));
+}
+
+void CompletionController::dropRunningRequestById(quint64 requestId)
+{
+    for (auto it = m_runningRequests.begin(); it != m_runningRequests.end(); ++it) {
+        if (it.value().id == requestId) {
+            m_runningRequests.erase(it);
+            return;
+        }
+    }
+}
+
+void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
+                                          const QString &rawText,
+                                          int requestPosition)
+{
+    const MultiTextCursor cursors = editor->multiTextCursor();
+    if (cursors.hasMultipleCursors() || cursors.hasSelection())
+        return;
+
+    const int currentPosition = cursors.mainCursor().position();
+    if (requestPosition < 0 || currentPosition < requestPosition)
+        return;
+
+    // Text typed while the request was in flight. The suggestion is shifted by it.
+    QString typedSinceRequest;
+    if (currentPosition > requestPosition) {
+        QTextCursor diffCursor(editor->document());
+        diffCursor.setPosition(requestPosition);
+        diffCursor.setPosition(currentPosition, QTextCursor::KeepAnchor);
+        typedSinceRequest = diffCursor.selectedText();
+        if (typedSinceRequest.contains(QChar::ParagraphSeparator)
+            || typedSinceRequest.contains(QLatin1Char('\n'))) {
+            return;
+        }
+    }
+
+    QTextBlock block = editor->document()->findBlock(requestPosition);
+    const QString lineBeforeCursor = block.text().left(requestPosition - block.position());
+
+    QString completionText = TextProcessor::clean(rawText, lineBeforeCursor);
+    if (completionText.isEmpty())
+        return;
+
+    if (!typedSinceRequest.isEmpty()) {
+        if (completionText.startsWith(typedSinceRequest)) {
+            completionText = completionText.mid(typedSinceRequest.size());
+        } else if (!typedSinceRequest.startsWith(completionText.left(1))) {
+            // the user typed something that the model did not predict: drop it
+            return;
+        }
+    }
+
+    if (completionText.trimmed().isEmpty())
+        return;
+
+    const int anchorPosition = requestPosition + typedSinceRequest.size();
+    const Text::Position anchor
+        = Text::Position::fromPositionInDocument(editor->document(), anchorPosition);
+
+    const TextSuggestion::Data suggestion{Text::Range{anchor, anchor}, anchor, completionText};
+    editor->insertSuggestion(
+        std::make_unique<LLMSuggestion>(QList<TextSuggestion::Data>{suggestion}, editor->document()));
+}
+
+void CompletionController::cancelRunningRequest(TextEditor::TextEditorWidget *editor)
+{
+    const auto it = m_runningRequests.constFind(editor);
+    if (it == m_runningRequests.constEnd())
+        return;
+    const quint64 requestId = it->id;
+    m_runningRequests.erase(it);
+    m_requestEditors.remove(requestId);
+    emit requestFinished(requestId);
+    m_engine->cancel(requestId);
+}
+
+bool CompletionController::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (keyEvent->key() == Qt::Key_Escape) {
+            if (auto *editor = qobject_cast<TextEditorWidget *>(watched)) {
+                if (QTimer *timer = m_debounceTimers.value(editor); timer && timer->isActive())
+                    timer->stop();
+                cancelRunningRequest(editor);
+            }
+        }
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+} // namespace QodeComplete

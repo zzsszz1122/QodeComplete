@@ -1,0 +1,103 @@
+// Copyright (C) 2026 QodeComplete contributors
+// Derived from QodeAssist (completion engine design) — Copyright (C) 2024-2026 Petr Mironychev
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <QObject>
+#include <QSet>
+#include <QString>
+
+#include <QHash>
+#include <QPointer>
+
+#include "qodecompletesettings.h"
+
+class QNetworkAccessManager;
+class QNetworkReply;
+class QNetworkRequest;
+
+namespace QodeComplete {
+
+struct CompletionInput
+{
+    QString filePath;
+    QString language;
+    QString prefix;
+    QString suffix;
+};
+
+class CompletionEngine : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit CompletionEngine(QObject *parent = nullptr);
+    ~CompletionEngine() override;
+
+    void request(quint64 requestId, const CompletionInput &input);
+    void cancel(quint64 requestId);
+    void cancelAll();
+
+signals:
+    void completionReady(quint64 requestId, const QString &text);
+    void completionFailed(quint64 requestId, const QString &error);
+
+private:
+    struct ActiveRequest
+    {
+        quint64 id = 0;
+        // Unique per HTTP attempt. Used to detect that a request was completed,
+        // failed or restarted while a stack reference to it was still alive.
+        quint64 serial = 0;
+        QPointer<QNetworkReply> reply;
+        ApiStyle style = ApiStyle::ChatCompletions;
+        CompletionInput input;
+        bool thinkingDisabled = false;
+        bool retried = false;
+        QByteArray buffer;
+        QByteArray rawBody;
+        QString text;
+        QString finishReason;
+        QString error;
+        int reasoningChars = 0;
+        bool sawSse = false;
+        bool finished = false;
+    };
+
+    void startRequest(quint64 requestId,
+                      const CompletionInput &input,
+                      bool disableThinking,
+                      bool retried);
+    void onReadyRead();
+    void onReplyFinished();
+    void processLine(ActiveRequest &req, const QByteArray &line);
+    void handleChatEvent(ActiveRequest &req, const QJsonObject &obj);
+    void handleResponsesEvent(ActiveRequest &req, const QJsonObject &obj);
+    void handlePlainJson(ActiveRequest &req, const QJsonObject &obj);
+    void completeRequest(ActiveRequest &req);
+    void failRequest(ActiveRequest &req, const QString &error);
+    void finalize(quint64 id,
+                  const CompletionInput &input,
+                  bool thinkingDisabled,
+                  bool retried,
+                  ApiStyle style,
+                  const QString &text,
+                  int reasoningChars,
+                  const QString &finishReason,
+                  const QByteArray &body);
+    QByteArray buildPayload(const CompletionInput &input,
+                            bool disableThinking,
+                            bool bumpTokens) const;
+    void applyHeaders(QNetworkRequest &request) const;
+
+    QNetworkAccessManager *m_nam = nullptr;
+    QHash<quint64, ActiveRequest *> m_requests;
+    QHash<QNetworkReply *, quint64> m_replyToRequest;
+    quint64 m_nextSerial = 0;
+    // Models that already returned reasoning-only output once: skip thinking from
+    // now on so we do not pay for a wasted request every time.
+    QSet<QString> m_thinkingDisabledModels;
+};
+
+} // namespace QodeComplete

@@ -12,9 +12,10 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 150
-    env:
-      QODECOMPLETE_SRC_URL: https://aka.doubaocdn.com/s/mduO6JkXNi
     steps:
+      - name: Checkout QodeComplete source
+        uses: actions/checkout@v4
+
       - name: Install Qt 6.8.3 (MSVC 2022)
         run: |
           python -m pip install aqtinstall
@@ -32,23 +33,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Qt Creator source download failed" }
           tar -xzf "$env:RUNNER_TEMP\qtc.tar.gz" -C "$env:RUNNER_TEMP"
           if (-not (Test-Path "$env:RUNNER_TEMP\qt-creator-opensource-src-21.0.0\CMakeLists.txt")) { throw "Qt Creator source missing" }
-
-      - name: Download QodeComplete source
-        run: |
-          try {
-            curl.exe -L --fail --retry 8 --retry-delay 5 --retry-all-errors -o "$env:RUNNER_TEMP\src.zip" $env:QODECOMPLETE_SRC_URL
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$env:RUNNER_TEMP\src.zip")) { throw "QodeComplete source download failed" }
-            Expand-Archive -Path "$env:RUNNER_TEMP\src.zip" -DestinationPath "$env:RUNNER_TEMP\src" -Force
-            if (-not (Test-Path "$env:RUNNER_TEMP\src\QodeComplete\CMakeLists.txt")) { throw "QodeComplete source missing" }
-            Get-ChildItem "$env:RUNNER_TEMP\src\QodeComplete" -Recurse -File | ForEach-Object {
-              $_.IsReadOnly = $false
-              [System.IO.File]::SetLastWriteTime($_.FullName, [DateTime]::Now)
-            }
-          } catch {
-            $message = $_.Exception.ToString().Replace('%','%25').Replace("`r",'%0D').Replace("`n",'%0A')
-            Write-Output "::error::$message"
-            throw
-          }
 
       - name: Restore Qt Creator build cache
         uses: actions/cache/restore@v4
@@ -90,7 +74,7 @@ jobs:
 
       - name: Configure QodeComplete
         run: |
-          $output = cmake -S "$env:RUNNER_TEMP\src\QodeComplete" -B "$env:RUNNER_TEMP\plugin-build" -G Ninja `
+          $output = cmake -S "${{ github.workspace }}\QodeComplete" -B "$env:RUNNER_TEMP\plugin-build" -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\qtc-build;$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" 2>&1
           $output | ForEach-Object { Write-Output $_ }
@@ -118,10 +102,10 @@ jobs:
           $dist = "$env:RUNNER_TEMP\dist"
           New-Item -ItemType Directory -Path $dist | Out-Null
           Copy-Item $dll.FullName $dist
-          Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\README.md" $dist
-          Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\LICENSE" "$dist\LICENSE.txt"
-          Copy-Item "$env:RUNNER_TEMP\src\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.5-qtcreator21-win64.zip"
+          Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
+          Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
+          Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.6-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -129,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.5-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.0.6-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.5 for Qt Creator 21 (Windows x64)" --notes "New: reasoning effort setting (default/minimal/low/medium/high) for reasoning models. Responses sends reasoning.effort, Chat Completions sends reasoning_effort. Minimal/Low makes completions much faster on gpt-6 relays."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.0.6 for Qt Creator 21 (Windows x64)" --notes "Fixes: (1) 'completion triggered but no code / no response' - thinking models such as DeepSeek-V4 spent the whole token budget on reasoning_content and returned empty content; now the plugin detects reasoning-only answers, retries once with thinking disabled, remembers that model and shows a clear message in the Locator output pane on failure. (2) Slow responses - new 'Thinking mode' setting (Auto / Force off) sends thinking:{type:disabled} for DeepSeek/GLM/Kimi/MiniMax/Qwen/Ling models, cutting latency from several seconds to about 1s; auto-falls back if a gateway rejects the field with HTTP 400. (3) Auto-trigger was misread because triggerMode compared translated text instead of the option index. (4) A stale ghost suggestion blocked new requests. (5) Status bar 'generating' counter leaked when a request was superseded. (6) Last SSE line without trailing newline was dropped; timeout floor raised to 15s. Source now lives in this repository."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }
