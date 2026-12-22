@@ -7,8 +7,8 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 | 项 | 值 |
 |---|---|
 | 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
-| 当前版本 | **1.0.8** |
-| 下载 | [Releases](../../releases) → `QodeComplete-1.0.8-qtcreator21-win64.zip` |
+| 当前版本 | **1.0.9** |
+| 下载 | [Releases](../../releases) → `QodeComplete-1.0.9-qtcreator21-win64.zip` |
 | 许可 | GPL-3.0-or-later（含 GPLv3 §7(b) 附加署名条款） |
 
 > 插件与 Qt Creator 版本、编译工具链绑定，不能装进 MinGW 版或其他 Qt Creator 版本。
@@ -26,10 +26,11 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 - 1.0.6 起可关闭思考型模型的思考过程，补全延迟从数秒降到约 1 秒
 - 1.0.7 起支持**注释行跳行补全**：光标在只含注释的行末时，补全写到下一行，行号旁出现绿色对勾，点击或按 `Tab` 接受
 - 1.0.8 起支持**深度回退**：连续两次补全后代码行数没有变化时，下一次请求附带同目录相关文件并允许模型思考，响应约 10 秒
+- 1.0.9 起支持 **Magpie 接入**：Magpie 的 Agents 页面可直接给 QodeComplete 选模型（插件 `magpie-agent-qodecomplete`）；QodeComplete 读取 `~/.config/qodecomplete/magpie.json` 覆盖 Base URL / API Key / 模型，见 [docs/Magpie接入.md](docs/Magpie接入.md)
 
 ## 快速开始
 
-1. 下载 `QodeComplete-1.0.8-qtcreator21-win64.zip`
+1. 下载 `QodeComplete-1.0.9-qtcreator21-win64.zip`
 2. Qt Creator → **帮助 → 关于插件（About Plugins）→ Install Plugin…** → 选择该 zip → 重启
 3. **编辑 → Preferences（选项）→ QodeComplete**，填 Base URL、API Key、模型名，**思考模式选"强制关闭"**
 
@@ -44,6 +45,7 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 | [常见问题](docs/常见问题.md) | 触发不补全、响应慢、自动触发失效、422 / 400 / 429 报错等 |
 | [从源码构建](docs/从源码构建.md) | GitHub Actions 云端构建（推荐）与本地构建 |
 | [项目结构](docs/项目结构.md) | 目录说明、请求链路、关键设计 |
+| [Magpie 接入](docs/Magpie接入.md) | 用 Magpie（AI 网关）管理 QodeComplete 的地址、Key 与模型；JSON 覆盖文件 `~/.config/qodecomplete/magpie.json` 的字段与恢复方式 |
 
 插件包内另附一份 `QodeComplete/README.md`，随 zip 一起分发。
 
@@ -69,6 +71,7 @@ docs/                         教程
 | 版本 | 日期 | 变化 |
 |---|---|---|
 | 1.0.8 | 2026-12-21 | 新增深度回退：两次补全后行数未变时，下一次请求附带同目录相关文件并允许思考（响应约 10 秒） |
+| 1.0.9 | 2026-12-22 | 新增 Magpie 接入：读取 `~/.config/qodecomplete/magpie.json` 覆盖 Base URL / API Key / 模型 / 协议；带 `provider/` 前缀的模型 id 也能正确识别推理/思考开关；测试连接、获取模型列表在覆盖生效时使用有效值 |
 | 1.0.7 | 2026-12-21 | 新增"注释行跳行补全"：光标在只含注释的行末时，补全写到下一行，行号旁显示绿色对勾，点击或按 Tab 接受 |
 | 1.0.6 | 2026-12-21 | 修复思考型模型"触发但不补全"与响应慢；新增"思考模式"设置；修复自动触发误判、幽灵文本阻塞、状态栏计数泄漏、SSE 末行丢失 |
 | 1.0.5 | 2026-12-18 | 新增推理强度设置（o1 / o3 / gpt-5 系列） |

@@ -18,6 +18,22 @@ enum class ApiStyle
     Responses
 };
 
+// Optional overlay written by the Magpie agent plugin (https://usemagpie.ai)
+// to ~/.config/qodecomplete/magpie.json. Magpie cannot edit QtCreator.ini,
+// so QodeComplete reads this JSON file instead and lets any key present there
+// win over the Qt Creator settings. Removing the file (or its keys) restores
+// the values stored in Qt Creator.
+struct ExternalConfig
+{
+    bool active = false;
+    QString baseUrl;
+    QString apiKey;
+    QString model;
+    QString apiStyle; // "chat" | "responses"
+};
+
+ExternalConfig externalConfig();
+
 class Settings : public Utils::AspectContainer
 {
 public:
@@ -53,8 +69,17 @@ public:
     Utils::StringAspect systemPrompt{this};
     Utils::TextDisplay aboutText{this};
 
+    // Raw values stored in Qt Creator's settings (what the settings page shows).
     ApiStyle apiStyleValue() const;
     QString endpointUrl() const;
+
+    // Values actually used for requests: the Magpie overlay wins for the keys
+    // it sets, everything else falls back to the stored settings.
+    QString effectiveBaseUrl() const;
+    QString effectiveApiKey() const;
+    QString effectiveModel() const;
+    ApiStyle effectiveApiStyleValue() const;
+
     QHash<QString, QString> extraHeaders() const;
     bool isReasoningModel() const;
     bool thinkingDisabled() const;

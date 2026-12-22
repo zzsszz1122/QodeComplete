@@ -71,8 +71,9 @@ void CompletionEngine::applyHeaders(QNetworkRequest &request) const
     const Settings &s = settings();
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     request.setHeader(QNetworkRequest::UserAgentHeader, "QodeComplete/1.1");
-    if (!s.apiKey().trimmed().isEmpty())
-        request.setRawHeader("Authorization", "Bearer " + s.apiKey().trimmed().toUtf8());
+    const QString apiKey = s.effectiveApiKey();
+    if (!apiKey.isEmpty())
+        request.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
     const auto headers = s.extraHeaders();
     for (auto it = headers.constBegin(); it != headers.constEnd(); ++it)
         request.setRawHeader(it.key().toUtf8(), it.value().toUtf8());
@@ -84,7 +85,7 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
                                           bool bumpTokens) const
 {
     const Settings &s = settings();
-    const QString model = s.model().trimmed();
+    const QString model = s.effectiveModel();
     const bool reasoning = s.isReasoningModel();
     // The non-standard "thinking" switch is only sent for models known to accept
     // it (DeepSeek / GLM / Kimi / MiniMax style) and never for o-series / gpt-5
@@ -114,7 +115,7 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // them, so their reasoning_effort is kept as configured.
     const QString effort = reasoning ? s.reasoningEffortValue() : QString();
 
-    if (s.apiStyleValue() == ApiStyle::Responses) {
+    if (s.effectiveApiStyleValue() == ApiStyle::Responses) {
         // https://platform.openai.com/docs/api-reference/responses/create
         if (!system.isEmpty())
             payload["instructions"] = system;
@@ -154,7 +155,7 @@ void CompletionEngine::request(quint64 requestId, const CompletionInput &input)
     cancel(requestId);
 
     const Settings &s = settings();
-    const QString model = s.model().trimmed();
+    const QString model = s.effectiveModel();
     if (model.isEmpty()) {
         emit completionFailed(requestId, Tr::tr("未填写模型名称，请在 设置 → QodeComplete 中配置。"));
         return;
@@ -177,7 +178,7 @@ void CompletionEngine::startRequest(quint64 requestId,
     auto *req = new ActiveRequest;
     req->id = requestId;
     req->serial = ++m_nextSerial;
-    req->style = s.apiStyleValue();
+    req->style = s.effectiveApiStyleValue();
     req->input = input;
     req->thinkingDisabled = disableThinking;
     req->retried = retried;
@@ -487,7 +488,7 @@ void CompletionEngine::finalize(quint64 id,
 {
     Q_UNUSED(style)
     const Settings &s = settings();
-    const QString model = s.model().trimmed();
+    const QString model = s.effectiveModel();
 
     if (text.trimmed().isEmpty()) {
         // Deep mode keeps thinking on: give the model more room before giving up.

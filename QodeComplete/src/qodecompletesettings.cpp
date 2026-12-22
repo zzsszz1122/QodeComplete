@@ -12,7 +12,9 @@
 #include <utils/layoutbuilder.h>
 
 #include <QApplication>
+#include <QDir>
 #include <QEventLoop>
+#include <QFile>
 #include <QFont>
 #include <QFrame>
 #include <QInputDialog>
@@ -107,10 +109,22 @@ QString normalizedBaseUrl(const QString &raw)
     return url;
 }
 
+// Magpie model ids look like "provider/model" (e.g. deepseek/deepseek-v4-flash).
+// The heuristics below only look at the model part, so drop everything up to
+// the last '/'.
+QString modelBaseName(const QString &modelName)
+{
+    QString name = modelName.trimmed().toLower();
+    const int slash = name.lastIndexOf(QLatin1Char('/'));
+    if (slash >= 0)
+        name = name.mid(slash + 1);
+    return name;
+}
+
 bool isReasoningName(const QString &modelName)
 {
     static const QStringList prefixes = {"o1", "o3", "o4", "gpt-5", "gpt-6"};
-    const QString name = modelName.trimmed().toLower();
+    const QString name = modelBaseName(modelName);
     for (const QString &prefix : prefixes) {
         if (name.startsWith(prefix))
             return true;
@@ -125,7 +139,7 @@ bool canDisableThinkingName(const QString &modelName)
 {
     static const QStringList prefixes = {"deepseek", "glm", "kimi", "moonshot",
                                          "minimax", "qwen", "ling", "step"};
-    const QString name = modelName.trimmed().toLower();
+    const QString name = modelBaseName(modelName);
     for (const QString &prefix : prefixes) {
         if (name.startsWith(prefix))
             return true;
@@ -136,7 +150,11 @@ bool canDisableThinkingName(const QString &modelName)
 void fetchModelList(QWidget *parent)
 {
     Settings &s = settings();
-    const QString base = normalizedBaseUrl(s.baseUrl.volatileValue());
+    // With the Magpie overlay active, talk to the endpoint and key that
+    // completions will really use.
+    const ExternalConfig ext = externalConfig();
+    const QString rawBase = ext.baseUrl.isEmpty() ? s.baseUrl.volatileValue() : ext.baseUrl;
+    const QString base = normalizedBaseUrl(rawBase);
     if (base.isEmpty()) {
         QMessageBox::warning(parent, Tr::tr("QodeComplete"), Tr::tr("请先填写 Base URL。"));
         return;
@@ -145,7 +163,7 @@ void fetchModelList(QWidget *parent)
 
     QNetworkRequest request{QUrl(url)};
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    const QString key = s.apiKey.volatileValue().trimmed();
+    const QString key = (ext.apiKey.isEmpty() ? s.apiKey.volatileValue() : ext.apiKey).trimmed();
     if (!key.isEmpty())
         request.setRawHeader("Authorization", "Bearer " + key.toUtf8());
     const auto headers = parseExtraHeaders(s.extraHeadersJson.volatileValue());
@@ -208,7 +226,7 @@ void fetchModelList(QWidget *parent)
         return;
     }
 
-    const QString current = s.model.volatileValue().trimmed();
+    const QString current = ext.model.isEmpty() ? s.model.volatileValue().trimmed() : ext.model;
     int idx = models.indexOf(current);
     if (idx < 0)
         idx = 0;
@@ -227,6 +245,29 @@ void fetchModelList(QWidget *parent)
 }
 
 } // namespace
+
+ExternalConfig externalConfig()
+{
+    ExternalConfig cfg;
+    const QString path = QDir::homePath() + QStringLiteral("/.config/qodecomplete/magpie.json");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return cfg;
+    const QByteArray data = file.readAll();
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    if (!doc.isObject()) {
+        if (!data.trimmed().isEmpty())
+            qWarning() << "QodeComplete: ignoring malformed overlay config:" << path;
+        return cfg;
+    }
+    const QJsonObject obj = doc.object();
+    cfg.baseUrl = obj.value("baseUrl").toString().trimmed();
+    cfg.apiKey = obj.value("apiKey").toString().trimmed();
+    cfg.model = obj.value("model").toString().trimmed();
+    cfg.apiStyle = obj.value("apiStyle").toString().trimmed().toLower();
+    cfg.active = !cfg.baseUrl.isEmpty() || !cfg.apiKey.isEmpty() || !cfg.model.isEmpty();
+    return cfg;
+}
 
 Settings::Settings()
 {
@@ -471,9 +512,37 @@ ApiStyle Settings::apiStyleValue() const
                                                                      : ApiStyle::ChatCompletions;
 }
 
+QString Settings::effectiveBaseUrl() const
+{
+    const ExternalConfig ext = externalConfig();
+    return ext.baseUrl.isEmpty() ? baseUrl().trimmed() : ext.baseUrl;
+}
+
+QString Settings::effectiveApiKey() const
+{
+    const ExternalConfig ext = externalConfig();
+    return ext.apiKey.isEmpty() ? apiKey().trimmed() : ext.apiKey;
+}
+
+QString Settings::effectiveModel() const
+{
+    const ExternalConfig ext = externalConfig();
+    return ext.model.isEmpty() ? model().trimmed() : ext.model;
+}
+
+ApiStyle Settings::effectiveApiStyleValue() const
+{
+    const ExternalConfig ext = externalConfig();
+    if (ext.apiStyle == QLatin1String("responses"))
+        return ApiStyle::Responses;
+    if (ext.apiStyle == QLatin1String("chat"))
+        return ApiStyle::ChatCompletions;
+    return apiStyleValue();
+}
+
 QString Settings::endpointUrl() const
 {
-    QString url = baseUrl().trimmed();
+    QString url = effectiveBaseUrl();
     while (url.endsWith(QLatin1Char('/')))
         url.chop(1);
 
@@ -481,7 +550,8 @@ QString Settings::endpointUrl() const
     if (url.endsWith("/chat/completions") || url.endsWith("/responses"))
         return url;
 
-    return url + (apiStyleValue() == ApiStyle::Responses ? "/responses" : "/chat/completions");
+    return url + (effectiveApiStyleValue() == ApiStyle::Responses ? "/responses"
+                                                                  : "/chat/completions");
 }
 
 QHash<QString, QString> Settings::extraHeaders() const
@@ -491,7 +561,7 @@ QHash<QString, QString> Settings::extraHeaders() const
 
 bool Settings::isReasoningModel() const
 {
-    return isReasoningName(model());
+    return isReasoningName(effectiveModel());
 }
 
 bool Settings::thinkingDisabled() const
@@ -502,7 +572,7 @@ bool Settings::thinkingDisabled() const
 
 bool Settings::canDisableThinking() const
 {
-    return canDisableThinkingName(model());
+    return canDisableThinkingName(effectiveModel());
 }
 
 QString Settings::reasoningEffortValue() const
@@ -520,13 +590,17 @@ void TestConnection::run(QWidget *parent)
 {
     Settings &s = settings();
     // Read the values currently shown in the GUI, even if not applied yet.
-    const bool responses = s.apiStyle.volatileValue() == 1;
-    const QString modelName = s.model.volatileValue().trimmed();
-    const QString url = normalizedBaseUrl(s.baseUrl.volatileValue())
+    // With the Magpie overlay active, test what a completion will really use.
+    const ExternalConfig ext = externalConfig();
+    const bool responses = ext.apiStyle.isEmpty() ? (s.apiStyle.volatileValue() == 1)
+                                                  : (ext.apiStyle == QLatin1String("responses"));
+    const QString modelName = ext.model.isEmpty() ? s.model.volatileValue().trimmed() : ext.model;
+    const QString base = ext.baseUrl.isEmpty() ? s.baseUrl.volatileValue() : ext.baseUrl;
+    const QString url = normalizedBaseUrl(base)
                         + (responses ? "/responses" : "/chat/completions");
     QNetworkRequest request{QUrl(url)};
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    const QString key = s.apiKey.volatileValue().trimmed();
+    const QString key = (ext.apiKey.isEmpty() ? s.apiKey.volatileValue() : ext.apiKey).trimmed();
     if (!key.isEmpty())
         request.setRawHeader("Authorization", "Bearer " + key.toUtf8());
     const auto headers = parseExtraHeaders(s.extraHeadersJson.volatileValue());

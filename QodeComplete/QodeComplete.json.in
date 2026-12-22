@@ -1,7 +1,7 @@
 {
     "Id" : "qodecomplete",
     "Name" : "QodeComplete",
-    "Version" : "1.0.8",
+    "Version" : "1.0.9",
     "CompatVersion" : "${IDE_VERSION}",
     "Vendor" : "QodeComplete contributors",
     "VendorId" : "qodecomplete",

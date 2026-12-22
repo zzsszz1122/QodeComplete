@@ -22,10 +22,11 @@ QodeComplete 是一个 Qt Creator 21 插件，在编辑器中通过 **OpenAI 兼
 - 设置页内置 **测试连接** 按钮
 - **注释行跳行补全（1.0.7）**：光标停在只含注释的行末时，补全内容写到**下一行**而不是光标处，并在该行行号旁显示一个绿色对勾；点击对勾或按 `Tab` 接受
 - **深度回退（1.0.8）**：连续两次补全后代码行数没有变化时，下一次请求自动升级——附带同目录相关文件（优先 `#include` 到的文件）作为参考，并允许模型思考（不再关闭思考），响应约 10 秒
+- **Magpie 接入 / 外部 JSON 覆盖（1.0.9）**：存在 `~/.config/qodecomplete/magpie.json` 时，`baseUrl` / `apiKey` / `model` / `apiStyle` 覆盖 Qt Creator 里保存的设置（每次请求实时读取，不用重启 Qt Creator）；供 Magpie 的 agent 插件 `magpie-agent-qodecomplete` 接入，见仓库 `docs/Magpie接入.md`
 
 ## 安装（Windows，官方 Qt Creator 21.0.0）
 
-1. 下载 `QodeComplete-1.0.8-qtcreator21-win64.zip`。
+1. 下载 `QodeComplete-1.0.9-qtcreator21-win64.zip`。
 2. 打开 **帮助 → 关于插件（About Plugins）→ Install Plugin…**。
 3. 选择这个 zip，按向导完成安装并重启 Qt Creator。
 4. 重启后在 **工具** 菜单中会出现 **请求 AI 代码补全** 与 **QodeComplete 设置...**。
@@ -94,6 +95,27 @@ QodeComplete 是一个 Qt Creator 21 插件，在编辑器中通过 **OpenAI 兼
 
 > 配置提示：`附加请求头 (JSON)` 必须是合法的 JSON 对象（如 `{"X-Api-Version": "2024-06-01"}`）；
 > 写成 TOML 风格片段（`key = "value"`）会被忽略。`请求超时` 建议不低于 30 秒。
+
+### Magpie / 外部 JSON 覆盖（1.0.9）
+
+QodeComplete 1.0.9 支持一个可选的 JSON 覆盖文件 `~/.config/qodecomplete/magpie.json`（Windows 下为 `C://Users//<用户名>//.config//qodecomplete//magpie.json`）：
+
+```json
+{
+  "baseUrl": "http://127.0.0.1:3425/v1",
+  "apiKey": "magpie-qodecomplete",
+  "model": "deepseek/deepseek-v4-flash",
+  "apiStyle": "chat"
+}
+```
+
+- 文件里**有值的键**优先于 Qt Creator 设置里的同名字段，其余字段仍取自 Qt Creator 设置
+- 每次补全请求实时读取 → Magpie 里换模型后下一次补全即生效，无需重启 Qt Creator
+- 文件不存在 / 非法 JSON → 与之前版本行为完全一致；`QtCreator.ini` 不会被修改
+- Magpie 的 agent 插件 `magpie-agent-qodecomplete` 在 Agents 页面选模型时会写这个文件；关掉开关时 Magpie 会删掉它写的键，QodeComplete 自动回到原配置
+- 模型 id 带 `provider/` 前缀（如 `deepseek/deepseek-v4-flash`、`openai/gpt-5`）时，推理模型 / 思考开关的识别会先去掉前缀再匹配
+
+完整说明见 `docs/Magpie接入.md`。
 
 ### 1.0.6 修复记录
 
