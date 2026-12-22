@@ -36,6 +36,17 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 
 详细步骤见 [docs/安装教程.md](docs/安装教程.md) 与 [docs/配置教程.md](docs/配置教程.md)。
 
+## Magpie 插件（agent 分类）
+
+本仓库同时是 Magpie 插件 **`magpie-agent-qodecomplete`** 的源码所在（`magpie/` 目录，根目录 `magpie-plugin.json` 指向它）。
+
+- 安装：`magpie plugin add magpie-agent-qodecomplete`，或在 Magpie 的 **Plugins → Discover → Unofficial** 里找到 QodeComplete
+- 使用：Magpie → **Agents** 页面 → QodeComplete 行 → 选一个 Magpie 模型 → Magpie 写 `~/.config/qodecomplete/magpie.json` → QodeComplete 1.0.9+ 的补全请求走 Magpie 网关
+- 恢复：Magpie 里关闭 QodeComplete 开关（或删掉 `magpie.json`）即回到 Qt Creator 设置里的原配置
+- 原理、字段与排查见 [docs/Magpie接入.md](docs/Magpie接入.md)
+
+维护者发布：仓库需要 GitHub topic `magpie-plugin`（Discover → Unofficial 靠它发现），并发布 npm 包（`cd magpie && npm publish --access public`）；`magpie/package.json` 的 `repository` 必须指向本仓库。
+
 ## 文档
 
 | 文档 | 内容 |
@@ -60,6 +71,8 @@ QodeComplete/                 插件源码（CMake + Qt Creator 插件）
   README.md                   随 zip 分发的说明
   LICENSE / NOTICE.md         许可与派生声明
 docs/                         教程
+magpie-plugin.json            Magpie 插件入口（指向 magpie/）
+magpie/                       Magpie agent 插件（npm 包 magpie-agent-qodecomplete）
 ```
 
 ## 从源码构建
@@ -70,8 +83,8 @@ docs/                         教程
 
 | 版本 | 日期 | 变化 |
 |---|---|---|
-| 1.0.8 | 2026-12-21 | 新增深度回退：两次补全后行数未变时，下一次请求附带同目录相关文件并允许思考（响应约 10 秒） |
 | 1.0.9 | 2026-12-22 | 新增 Magpie 接入：读取 `~/.config/qodecomplete/magpie.json` 覆盖 Base URL / API Key / 模型 / 协议；带 `provider/` 前缀的模型 id 也能正确识别推理/思考开关；测试连接、获取模型列表在覆盖生效时使用有效值 |
+| 1.0.8 | 2026-12-21 | 新增深度回退：两次补全后行数未变时，下一次请求附带同目录相关文件并允许思考（响应约 10 秒） |
 | 1.0.7 | 2026-12-21 | 新增"注释行跳行补全"：光标在只含注释的行末时，补全写到下一行，行号旁显示绿色对勾，点击或按 Tab 接受 |
 | 1.0.6 | 2026-12-21 | 修复思考型模型"触发但不补全"与响应慢；新增"思考模式"设置；修复自动触发误判、幽灵文本阻塞、状态栏计数泄漏、SSE 末行丢失 |
 | 1.0.5 | 2026-12-18 | 新增推理强度设置（o1 / o3 / gpt-5 系列） |
