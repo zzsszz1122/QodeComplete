@@ -28,7 +28,7 @@ QodeComplete 是一个 Qt Creator 21 插件，在编辑器中通过 **OpenAI 兼
 
 ## 安装（Windows，官方 Qt Creator 21.0.0）
 
-1. 下载 `QodeComplete-1.1.0-qtcreator21-win64.zip`。
+1. 下载 `QodeComplete-1.1.1-qtcreator21-win64.zip`。
 2. 打开 **帮助 → 关于插件（About Plugins）→ Install Plugin…**。
 3. 选择这个 zip，按向导完成安装并重启 Qt Creator。
 4. 重启后在 **工具** 菜单中会出现 **请求 AI 代码补全** 与 **QodeComplete 设置...**。

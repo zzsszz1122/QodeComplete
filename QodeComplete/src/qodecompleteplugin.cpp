@@ -35,7 +35,7 @@ QodeCompletePlugin::~QodeCompletePlugin()
 void QodeCompletePlugin::initialize()
 {
     IOptionsPage::registerCategory(
-        "QodeComplete", "QodeComplete", FilePath::fromString(":/qodecomplete/icon.svg"));
+        "QodeComplete", "QodeComplete", FilePath::fromString(":/qodecomplete/resources/sidebar_icon.png"));
 
     m_engine = new CompletionEngine(this);
     m_controller = new CompletionController(m_engine, this);

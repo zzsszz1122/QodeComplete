@@ -8,7 +8,7 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 |---|---|
 | 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
 | 当前版本 | **1.0.9** |
-| 下载 | [Releases](../../releases) → `QodeComplete-1.1.0-qtcreator21-win64.zip` |
+| 下载 | [Releases](../../releases) → `QodeComplete-1.1.1-qtcreator21-win64.zip` |
 | 许可 | GPL-3.0-or-later（含 GPLv3 §7(b) 附加署名条款） |
 
 > 插件与 Qt Creator 版本、编译工具链绑定，不能装进 MinGW 版或其他 Qt Creator 版本。
@@ -30,7 +30,7 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 
 ## 快速开始
 
-1. 下载 `QodeComplete-1.1.0-qtcreator21-win64.zip`
+1. 下载 `QodeComplete-1.1.1-qtcreator21-win64.zip`
 2. Qt Creator → **帮助 → 关于插件（About Plugins）→ Install Plugin…** → 选择该 zip → 重启
 3. **编辑 → Preferences（选项）→ QodeComplete**，填 Base URL、API Key、模型名，**思考模式选"强制关闭"**
 

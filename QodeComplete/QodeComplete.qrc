@@ -3,5 +3,8 @@
   <qresource prefix="/qodecomplete">
     <file>resources/icon.svg</file>
     <file>resources/check.svg</file>
+    <file>resources/sidebar_icon.svg</file>
+    <file>resources/sidebar_icon.png</file>
+    <file>resources/sidebar_icon@2x.png</file>
   </qresource>
 </RCC>

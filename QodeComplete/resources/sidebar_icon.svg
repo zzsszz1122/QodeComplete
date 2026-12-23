@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- Solid glyph on opaque white background: Qt Creator Icon::Tint maps blue-channel inverse to alpha -->
+  <rect width="24" height="24" fill="#FFFFFF"/>
+  <path d="M8.2 4.2L1.6 12L8.2 19.8L10.6 17.4L6.3 12L10.6 6.6Z" fill="#000000"/>
+  <path d="M17.3 4.4Q17.9 11.2 23.1 12Q17.9 12.8 17.3 19.6Q16.7 12.8 11.5 12Q16.7 11.2 17.3 4.4Z" fill="#000000"/>
+</svg>

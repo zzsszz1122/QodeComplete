@@ -105,7 +105,7 @@ jobs:
           Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
           Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.0-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.1-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -113,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.0-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.1-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.1.0 for Qt Creator 21 (Windows x64)" --notes "New in 1.0.9: Magpie integration and external JSON config. QodeComplete now reads an optional overlay file at ~/.config/qodecomplete/magpie.json: any of baseUrl, apiKey, model and apiStyle (chat/responses) set there overrides the Qt Creator settings for every completion request, without touching QtCreator.ini; removing the keys (or the file) restores the stored settings. This is what the Magpie agent plugin (magpie-agent-qodecomplete) writes when you pick a Magpie model for QodeComplete on the Agents page. The reasoning and thinking-switch heuristics now strip provider/ prefixes from model ids such as deepseek/deepseek-v4-flash or openai/gpt-5 so Magpie model ids are recognised. Test connection and Fetch model list use the overlay values while it is active. All 1.0.8 features (deep fallback with cross-file context) are included."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.1.1 for Qt Creator 21 (Windows x64)" --notes "New in 1.0.9: Magpie integration and external JSON config. QodeComplete now reads an optional overlay file at ~/.config/qodecomplete/magpie.json: any of baseUrl, apiKey, model and apiStyle (chat/responses) set there overrides the Qt Creator settings for every completion request, without touching QtCreator.ini; removing the keys (or the file) restores the stored settings. This is what the Magpie agent plugin (magpie-agent-qodecomplete) writes when you pick a Magpie model for QodeComplete on the Agents page. The reasoning and thinking-switch heuristics now strip provider/ prefixes from model ids such as deepseek/deepseek-v4-flash or openai/gpt-5 so Magpie model ids are recognised. Test connection and Fetch model list use the overlay values while it is active. All 1.0.8 features (deep fallback with cross-file context) are included."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }
