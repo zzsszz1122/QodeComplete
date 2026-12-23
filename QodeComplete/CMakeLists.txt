@@ -40,6 +40,8 @@ add_qtc_plugin(QodeComplete
     src/llmsuggestion.cpp
     src/textprocessor.h
     src/textprocessor.cpp
+    src/contextprovider.h
+    src/contextprovider.cpp
     src/buttonaspect.h
 )
 

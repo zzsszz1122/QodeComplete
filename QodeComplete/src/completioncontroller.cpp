@@ -5,6 +5,7 @@
 #include "completioncontroller.h"
 
 #include "completionengine.h"
+#include "contextprovider.h"
 #include "llmsuggestion.h"
 #include "qodecompletesettings.h"
 #include "textprocessor.h"
@@ -424,16 +425,25 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
         input.suffix = textAfter(editor->document(), position, s.contextLinesAfter());
     }
 
-    // Two completions in a row without any new line: the cheap request is not
-    // helping, so escalate to cross-file context plus thinking.
+    // Fast cross-file context (default on): exact .ui object names + paired header
+    // declarations + relevant snippets. Local & cached, keeps thinking OFF.
+    if (s.fastCrossFile()) {
+        input.extraContext = ContextProvider::collect(textDocument,
+                                                      input.prefix,
+                                                      s.fastCrossFileChars());
+    }
+
+    // Optional slow deep fallback (opt-in, default off): only when explicitly enabled
+    // and previous completions did not change line count.
     const EscalationState &state = m_escalation[editor];
     if (s.deepFallback() && state.unchanged >= 2) {
         input.deep = true;
-        input.extraContext = collectRelatedContext(editor);
+        if (input.extraContext.isEmpty())
+            input.extraContext = collectRelatedContext(editor);
     }
 
     const quint64 requestId = ++m_lastRequestId;
-    m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine});
+    m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine, input.suffix});
     m_requestEditors.insert(requestId, editor);
 
     emit requestStarted(requestId);
@@ -466,7 +476,7 @@ void CompletionController::handleCompletionReady(quint64 requestId, const QStrin
     m_runningRequests.erase(runningIt);
 
     emit requestFinished(requestId);
-    applyCompletion(editor, text, running.position, running.jump, running.anchor, running.markLine);
+    applyCompletion(editor, text, running.position, running.jump, running.anchor, running.markLine, running.suffix);
     updateEscalation(editor);
 }
 
@@ -498,7 +508,8 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
                                           int requestPosition,
                                           bool jump,
                                           int jumpAnchor,
-                                          int markLine)
+                                          int markLine,
+                                          const QString &suffix)
 {
     const MultiTextCursor cursors = editor->multiTextCursor();
     if (cursors.hasMultipleCursors() || cursors.hasSelection())
@@ -567,6 +578,27 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
     QString completionText = TextProcessor::clean(rawText, lineBeforeCursor);
     if (completionText.isEmpty())
         return;
+
+    // Copilot-style suffix overlap trim: never insert text that duplicates what
+    // already sits immediately after the cursor (e.g. "));" when ");" follows).
+    if (!suffix.isEmpty() && !completionText.isEmpty()) {
+        // Trim trailing characters that already exist right after the cursor.
+        const QString cleanSuffix = suffix.left(4000);
+        const int maxOverlap = std::min({int(completionText.size()), int(cleanSuffix.size()), 200});
+        int overlap = 0;
+        for (int len = maxOverlap; len >= 1; --len) {
+            // Skip whitespace-only overlap of length 1..2 unless multi-char
+            const QString tail = completionText.right(len);
+            if (cleanSuffix.startsWith(tail)) {
+                if (len >= 2 || (len == 1 && !tail.at(0).isSpace())) {
+                    overlap = len;
+                    break;
+                }
+            }
+        }
+        if (overlap > 0)
+            completionText.chop(overlap);
+    }
 
     if (!typedSinceRequest.isEmpty()) {
         if (completionText.startsWith(typedSinceRequest)) {
@@ -683,7 +715,7 @@ QString CompletionController::collectRelatedContext(TextEditor::TextEditorWidget
     if (maxFiles <= 0 || maxChars <= 0)
         return {};
 
-    const QFileInfo own(editor->textDocument()->filePath().toString());
+    const QFileInfo own(editor->textDocument()->filePath().toFSPathString());
     const QDir dir(own.absolutePath());
     if (own.fileName().isEmpty() || !dir.exists())
         return {};

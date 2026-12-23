@@ -60,6 +60,8 @@ public:
     Utils::BoolAspect deepFallback{this};
     Utils::IntegerAspect deepContextFiles{this};
     Utils::IntegerAspect deepContextChars{this};
+    Utils::BoolAspect fastCrossFile{this};
+    Utils::IntegerAspect fastCrossFileChars{this};
 
     // Generation
     Utils::IntegerAspect maxOutputTokens{this};

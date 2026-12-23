@@ -23,14 +23,22 @@ namespace {
 
 QString buildUserMessage(const CompletionInput &input)
 {
+    // Stable context goes first (prompt-cache friendly), cursor context last.
     QString message;
     if (!input.language.isEmpty())
         message += QStringLiteral("Language: %1\n\n").arg(input.language);
     if (!input.extraContext.isEmpty()) {
-        message += QStringLiteral("Related project files (reference only, never repeat them):\n%1\n\n")
+        message += QStringLiteral("Project context (exact identifiers and reference code; do NOT repeat them in output):\n%1\n")
                        .arg(input.extraContext);
     }
+    if (!input.filePath.isEmpty()) {
+        const int slash = input.filePath.lastIndexOf(QLatin1Char('/'));
+        const QString fileName = slash >= 0 ? input.filePath.mid(slash + 1) : input.filePath;
+        message += QStringLiteral("Current file: %1\n").arg(fileName);
+    }
+    message += QStringLiteral("Code around cursor (complete ONLY between <cursor> and the end of this block):\n");
     message += input.prefix + QStringLiteral("<cursor>") + input.suffix;
+    message += QStringLiteral("\n<end_of_context>");
     return message;
 }
 
@@ -527,7 +535,12 @@ void CompletionEngine::finalize(quint64 id,
         return;
     }
 
-    emit completionReady(id, text);
+    QString cleanedText = text;
+    static const QString endMarker = QStringLiteral("<end_of_context>");
+    const int markerIdx = cleanedText.indexOf(endMarker);
+    if (markerIdx >= 0)
+        cleanedText = cleanedText.left(markerIdx);
+    emit completionReady(id, cleanedText);
 }
 
 void CompletionEngine::onReplyFinished()

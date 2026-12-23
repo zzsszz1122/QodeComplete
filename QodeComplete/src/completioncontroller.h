@@ -51,7 +51,8 @@ private:
                          int requestPosition,
                          bool jump,
                          int jumpAnchor,
-                         int markLine);
+                         int markLine,
+                         const QString &suffix);
     void cancelRunningRequest(TextEditor::TextEditorWidget *editor);
     void dropRunningRequestById(quint64 requestId);
     void trackEditor(TextEditor::TextEditorWidget *editor);
@@ -68,6 +69,7 @@ private:
         bool jump = false;
         int anchor = -1;
         int markLine = -1;
+        QString suffix;
     };
 
     // Counts completions that did not change the number of lines in the document.

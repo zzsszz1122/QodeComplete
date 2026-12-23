@@ -52,6 +52,12 @@ const char KEY_TEMPERATURE[] = "Temperature";
 const char KEY_THINKING_MODE[] = "ThinkingMode";
 const char KEY_REASONING_EFFORT[] = "ReasoningEffort";
 const char KEY_SYSTEM_PROMPT[] = "SystemPrompt";
+const char KEY_COMMENT_JUMP[] = "CommentLineJump";
+const char KEY_DEEP_FALLBACK[] = "DeepFallback";
+const char KEY_DEEP_FILES[] = "DeepContextFiles";
+const char KEY_DEEP_CHARS[] = "DeepContextChars";
+const char KEY_FAST_CROSS_FILE[] = "FastCrossFile";
+const char KEY_FAST_CROSS_CHARS[] = "FastCrossFileChars";
 
 const char STYLE_CHAT[] = "Chat Completions";
 const char STYLE_RESPONSES[] = "Responses";
@@ -74,7 +80,13 @@ QString defaultSystemPrompt()
         "seamlessly to the code after the cursor.\n"
         "- Prefer a short, meaningful completion: one line up to a few lines. Stop at a natural "
         "boundary.\n"
-        "- Never add comments that describe the completion itself.");
+        "- Never add comments that describe the completion itself.\n"
+        "- IDENTIFIER RULE: When writing member access like ui->name, object->method() or signal/slot "
+        "connections, ONLY use identifiers that explicitly appear in the provided context or current file. "
+        "Never invent or guess widget/object names (for example do not guess pubbt if the UI context lists pubbt1). "
+        "If no exact name is known, write generic logic without guessing specific member names.\n"
+        "- SUFFIX RULE: The text after <cursor> is ALREADY in the file. Never repeat or complete it; stop right "
+        "before the text that follows <cursor>.");
 }
 
 QHash<QString, QString> parseExtraHeaders(const QString &json)
@@ -409,6 +421,43 @@ Settings::Settings()
         "只对 o1/o3/o4/gpt-5/gpt-6 系列生效（发送 reasoning_effort）。补全场景建议 Minimal "
         "或 Low。DeepSeek-V4 等模型请用上方的“思考模式”。"));
 
+    commentLineJump.setSettingsKey(GROUP, KEY_COMMENT_JUMP);
+    commentLineJump.setLabelText(Tr::tr("注释行跳行补全"));
+    commentLineJump.setDefaultValue(true);
+    commentLineJump.setToolTip(Tr::tr(
+        "光标停在只含注释的行末时，把补全写到下一行并在行号旁显示绿色对勾（点击或按 Tab 接受）。"));
+
+    fastCrossFile.setSettingsKey(GROUP, KEY_FAST_CROSS_FILE);
+    fastCrossFile.setLabelText(Tr::tr("启用快速跨文件上下文（推荐）"));
+    fastCrossFile.setDefaultValue(true);
+    fastCrossFile.setToolTip(Tr::tr(
+        "每次补全时自动附带精准的跨文件信息：同名 .ui 文件的全部控件名（ui->xxx，防止 AI 猜错组件名）、\n"
+        "同名配对 .h/.cpp 的声明，以及与当前代码最相关的片段。\n"
+        "完全在本地用缓存提取，不发起额外请求、不开启模型思考，因此几乎不增加延迟。"));
+
+    fastCrossFileChars.setSettingsKey(GROUP, KEY_FAST_CROSS_CHARS);
+    fastCrossFileChars.setLabelText(Tr::tr("快速跨文件：上下文总字符上限"));
+    fastCrossFileChars.setRange(500, 30000);
+    fastCrossFileChars.setDefaultValue(4500);
+    fastCrossFileChars.setToolTip(Tr::tr(
+        "跨文件上下文压缩后的总预算（字符数）。4500 约 1500 token，足以容纳几十上百个控件名和关键声明。"));
+
+    deepFallback.setSettingsKey(GROUP, KEY_DEEP_FALLBACK);
+    deepFallback.setLabelText(Tr::tr("深度回退：连续补全无变化后允许思考+检索"));
+    deepFallback.setDefaultValue(false);
+    deepFallback.setToolTip(Tr::tr(
+        "默认关闭以保持极速补全。开启后，连续两次补全后代码行数未变化时，下一次请求允许模型思考，响应约 10 秒。"));
+
+    deepContextFiles.setSettingsKey(GROUP, KEY_DEEP_FILES);
+    deepContextFiles.setLabelText(Tr::tr("深度回退：最多参考文件数"));
+    deepContextFiles.setRange(1, 20);
+    deepContextFiles.setDefaultValue(5);
+
+    deepContextChars.setSettingsKey(GROUP, KEY_DEEP_CHARS);
+    deepContextChars.setLabelText(Tr::tr("深度回退：单文件字符上限"));
+    deepContextChars.setRange(500, 30000);
+    deepContextChars.setDefaultValue(4000);
+
     systemPrompt.setSettingsKey(GROUP, KEY_SYSTEM_PROMPT);
     systemPrompt.setLabelText(Tr::tr("系统提示词"));
     systemPrompt.setDisplayStyle(Utils::StringAspect::TextEditDisplay);
@@ -469,7 +518,13 @@ Settings::Settings()
                         requestDelayMs, br,
                         contextLinesBefore, br,
                         contextLinesAfter, br,
-                        timeoutSec
+                        timeoutSec, br,
+                        commentLineJump, br,
+                        fastCrossFile, br,
+                        fastCrossFileChars, br,
+                        deepFallback, br,
+                        deepContextFiles, br,
+                        deepContextChars
                     }
                 }
             },
