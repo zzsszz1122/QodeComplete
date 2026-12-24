@@ -10,6 +10,7 @@
 
 #include <QHash>
 #include <QPointer>
+#include <QTimer>
 
 #include "qodecompletesettings.h"
 
@@ -29,6 +30,8 @@ struct CompletionInput
     QString extraContext;
     // Deep mode: cross-file context and thinking left enabled (slower, ~10 s).
     bool deep = false;
+    // Manual shortcut invocation (Alt+\): report empty results instead of staying silent.
+    bool manual = false;
 };
 
 class CompletionEngine : public QObject
@@ -59,6 +62,8 @@ private:
         CompletionInput input;
         bool thinkingDisabled = false;
         bool retried = false;
+        bool tokenBumped = false;
+        int netRetries = 0;
         QByteArray buffer;
         QByteArray rawBody;
         QString text;
@@ -67,12 +72,16 @@ private:
         int reasoningChars = 0;
         bool sawSse = false;
         bool finished = false;
+        QTimer *retryTimer = nullptr;
     };
 
     void startRequest(quint64 requestId,
                       const CompletionInput &input,
                       bool disableThinking,
-                      bool retried);
+                      bool retried,
+                      bool tokenBumped = false,
+                      int netRetries = 0);
+    void scheduleNetRetry(ActiveRequest &req, int delayMs);
     void onReadyRead();
     void onReplyFinished();
     void processLine(ActiveRequest &req, const QByteArray &line);
@@ -81,11 +90,7 @@ private:
     void handlePlainJson(ActiveRequest &req, const QJsonObject &obj);
     void completeRequest(ActiveRequest &req);
     void failRequest(ActiveRequest &req, const QString &error);
-    void finalize(quint64 id,
-                  const CompletionInput &input,
-                  bool thinkingDisabled,
-                  bool retried,
-                  ApiStyle style,
+    void finalize(const ActiveRequest &info,
                   const QString &text,
                   int reasoningChars,
                   const QString &finishReason,

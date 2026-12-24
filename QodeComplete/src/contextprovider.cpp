@@ -36,6 +36,14 @@ struct CachedFileEntry
 QMutex g_cacheMutex;
 QHash<QString, CachedFileEntry> g_cache;
 
+struct SnapshotEntry
+{
+    qint64 timestampMs = 0;
+    int maxChars = 0;
+    QString text;
+};
+QHash<QString, SnapshotEntry> g_snapshots;
+
 QString extractUiObjectsImpl(const QString &xmlContent)
 {
     static const QRegularExpression widgetRe(
@@ -282,6 +290,17 @@ QString ContextProvider::collect(const TextEditor::TextDocument *currentDocument
     if (ownPath.isEmpty() || !ownInfo.exists())
         return {};
 
+    // Snapshot cache (10s TTL): keeps Project context byte-identical across
+    // consecutive keystrokes so server-side prompt caching hits reliably.
+    {
+        QMutexLocker locker(&g_cacheMutex);
+        const auto it = g_snapshots.constFind(ownPath);
+        if (it != g_snapshots.constEnd() && it->maxChars == maxChars
+            && QDateTime::currentMSecsSinceEpoch() - it->timestampMs < 10000) {
+            return it->text;
+        }
+    }
+
     const QString ownDir = ownInfo.absolutePath();
     const QString baseName = ownInfo.completeBaseName();
     const QString ownSuffix = ownInfo.suffix().toLower();
@@ -416,20 +435,9 @@ QString ContextProvider::collect(const TextEditor::TextDocument *currentDocument
         if (fi.suffix().compare(QLatin1String("ui"), Qt::CaseInsensitive) == 0) {
             if (symbols.isEmpty())
                 continue;
-            // ui->names already mentioned in current file first so they never get cut off
-            const QStringList items = symbols.split(QStringLiteral(", "));
-            QStringList front, rest;
-            for (const QString &item : items) {
-                const QString namePart = item.section(QLatin1Char(':'), 0, 0);
-                if (tailPrefix.contains(namePart))
-                    front.append(item);
-                else
-                    rest.append(item);
-            }
-            QString joined = front.join(QStringLiteral(", "));
-            if (!joined.isEmpty() && !rest.isEmpty())
-                joined += QStringLiteral(", ");
-            joined += rest.join(QStringLiteral(", "));
+            // Keep deterministic .ui document order: reordering by cursor keywords
+            // breaks prefix-cache stability and is not needed once snapshot-cached.
+            QString joined = symbols;
 
             int budgetLeft = uiCap - uiSection.size();
             if (budgetLeft < 120)
@@ -467,7 +475,14 @@ QString ContextProvider::collect(const TextEditor::TextDocument *currentDocument
         result += QStringLiteral("Available UI objectNames (use EXACT names as ui->name, never invent others):\n")
                   + uiSection + QStringLiteral("\n\n");
     if (!codeSection.isEmpty())
-        result += QStringLiteral("Related declarations/snippets:/n") + codeSection;
+        result += QStringLiteral("Related declarations/snippets:\n") + codeSection;
+
+    {
+        QMutexLocker locker(&g_cacheMutex);
+        if (g_snapshots.size() > 64)
+            g_snapshots.clear();
+        g_snapshots.insert(ownPath, SnapshotEntry{QDateTime::currentMSecsSinceEpoch(), maxChars, result});
+    }
     return result;
 }
 
@@ -475,6 +490,7 @@ void ContextProvider::clearCache()
 {
     QMutexLocker locker(&g_cacheMutex);
     g_cache.clear();
+    g_snapshots.clear();
 }
 
 } // namespace QodeComplete

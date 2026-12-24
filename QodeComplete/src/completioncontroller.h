@@ -27,7 +27,7 @@ public:
     explicit CompletionController(CompletionEngine *engine, QObject *parent = nullptr);
     ~CompletionController() override;
 
-    void requestCompletions(TextEditor::TextEditorWidget *editor);
+    void requestCompletions(TextEditor::TextEditorWidget *editor, bool manual = false);
 
 signals:
     void requestStarted(quint64 requestId);
@@ -70,6 +70,7 @@ private:
         int anchor = -1;
         int markLine = -1;
         QString suffix;
+        bool manual = false;
     };
 
     // Counts completions that did not change the number of lines in the document.

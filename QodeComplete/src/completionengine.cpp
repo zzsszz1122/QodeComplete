@@ -79,6 +79,10 @@ void CompletionEngine::applyHeaders(QNetworkRequest &request) const
     const Settings &s = settings();
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     request.setHeader(QNetworkRequest::UserAgentHeader, "QodeComplete/1.1");
+    // Force HTTP/1.1: Qt's HTTP/2 stack frequently reports
+    // "Server stopped accepting new streams before this stream was established" (HTTP 0)
+    // on MaaS gateways / reverse proxies when streams are aborted rapidly.
+    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     const QString apiKey = s.effectiveApiKey();
     if (!apiKey.isEmpty())
         request.setRawHeader("Authorization", "Bearer " + apiKey.toUtf8());
@@ -171,14 +175,18 @@ void CompletionEngine::request(quint64 requestId, const CompletionInput &input)
 
     const bool disableThinking = !input.deep
                                  && (s.thinkingDisabled() || m_thinkingDisabledModels.contains(model));
-    startRequest(requestId, input, disableThinking, false);
+    startRequest(requestId, input, disableThinking, false, false, 0);
 }
 
 void CompletionEngine::startRequest(quint64 requestId,
                                     const CompletionInput &input,
                                     bool disableThinking,
-                                    bool retried)
+                                    bool retried,
+                                    bool tokenBumped,
+                                    int netRetries)
 {
+    cancel(requestId);
+
     const Settings &s = settings();
     QNetworkRequest request{QUrl(s.endpointUrl())};
     applyHeaders(request);
@@ -190,8 +198,10 @@ void CompletionEngine::startRequest(quint64 requestId,
     req->input = input;
     req->thinkingDisabled = disableThinking;
     req->retried = retried;
+    req->tokenBumped = tokenBumped;
+    req->netRetries = netRetries;
 
-    QNetworkReply *reply = m_nam->post(request, buildPayload(input, disableThinking, retried));
+    QNetworkReply *reply = m_nam->post(request, buildPayload(input, disableThinking, tokenBumped));
     req->reply = reply;
 
     m_requests.insert(requestId, req);
@@ -213,8 +223,14 @@ void CompletionEngine::cancel(quint64 requestId)
     auto *req = m_requests.take(requestId);
     if (!req)
         return;
-    m_replyToRequest.remove(req->reply.data());
+    if (req->retryTimer) {
+        req->retryTimer->stop();
+        req->retryTimer->disconnect(this);
+        req->retryTimer->deleteLater();
+        req->retryTimer = nullptr;
+    }
     if (req->reply) {
+        m_replyToRequest.remove(req->reply.data());
         req->reply->disconnect(this);
         req->reply->abort();
         req->reply->deleteLater();
@@ -228,6 +244,12 @@ void CompletionEngine::cancelAll()
     m_requests.clear();
     m_replyToRequest.clear();
     for (auto *req : requests) {
+        if (req->retryTimer) {
+            req->retryTimer->stop();
+            req->retryTimer->disconnect(this);
+            req->retryTimer->deleteLater();
+            req->retryTimer = nullptr;
+        }
         if (req->reply) {
             req->reply->disconnect(this);
             req->reply->abort();
@@ -235,6 +257,29 @@ void CompletionEngine::cancelAll()
         }
         delete req;
     }
+}
+
+void CompletionEngine::scheduleNetRetry(ActiveRequest &req, int delayMs)
+{
+    const quint64 id = req.id;
+    const quint64 serial = req.serial;
+    QTimer *timer = new QTimer(this);
+    timer->setSingleShot(true);
+    req.retryTimer = timer;
+    connect(timer, &QTimer::timeout, this, [this, id, serial, timer]() {
+        auto *current = m_requests.value(id);
+        if (!current || current->serial != serial)
+            return;
+        current->retryTimer = nullptr;
+        const CompletionInput input = current->input;
+        const bool thinkingDisabled = current->thinkingDisabled;
+        const bool retried = current->retried;
+        const bool tokenBumped = current->tokenBumped;
+        const int nextNetRetries = current->netRetries + 1;
+        timer->deleteLater();
+        startRequest(id, input, thinkingDisabled, retried, tokenBumped, nextNetRetries);
+    });
+    timer->start(delayMs);
 }
 
 void CompletionEngine::onReadyRead()
@@ -436,32 +481,26 @@ void CompletionEngine::completeRequest(ActiveRequest &req)
         return;
     req.finished = true;
     const quint64 id = req.id;
-    // onReplyFinished also uses a temporary ActiveRequest to flush a final SSE
-    // line or parse a non-streaming response. Only tracked heap requests may
-    // be removed and deleted here.
+    // Only tracked heap requests may be removed and deleted here.
     if (!m_requests.contains(id) || m_requests.value(id) != &req)
         return;
 
-    const CompletionInput input = req.input;
-    const bool thinkingDisabled = req.thinkingDisabled;
-    const bool retried = req.retried;
-    const ApiStyle style = req.style;
+    const ActiveRequest info = req;
     const QString text = req.text;
     const int reasoningChars = req.reasoningChars;
     const QString finishReason = req.finishReason;
 
     const QPointer<QNetworkReply> reply = req.reply;
+    m_replyToRequest.remove(reply.data());
     if (reply) {
         reply->disconnect(this);
         reply->abort();
         reply->deleteLater();
     }
-    m_replyToRequest.remove(reply.data());
     m_requests.remove(id);
     delete &req;
 
-    finalize(id, input, thinkingDisabled, retried, style, text, reasoningChars, finishReason,
-             QByteArray());
+    finalize(info, text, reasoningChars, finishReason, info.rawBody);
 }
 
 void CompletionEngine::failRequest(ActiveRequest &req, const QString &error)
@@ -472,6 +511,24 @@ void CompletionEngine::failRequest(ActiveRequest &req, const QString &error)
     const quint64 id = req.id;
     if (!m_requests.contains(id) || m_requests.value(id) != &req)
         return;
+
+    // Transient server-side overload / rate limit reported mid-stream: retry silently.
+    const QString lower = error.toLower();
+    const bool overloaded = lower.contains("rate limit") || lower.contains("too many")
+                            || lower.contains("overload") || lower.contains("busy")
+                            || lower.contains("timeout");
+    if (overloaded && req.netRetries < 1) {
+        if (req.reply) {
+            req.reply->disconnect(this);
+            req.reply->abort();
+            req.reply->deleteLater();
+        }
+        m_replyToRequest.remove(req.reply.data());
+        req.reply = nullptr;
+        scheduleNetRetry(req, 1000);
+        return;
+    }
+
     if (req.reply) {
         req.reply->disconnect(this);
         req.reply->abort();
@@ -484,49 +541,53 @@ void CompletionEngine::failRequest(ActiveRequest &req, const QString &error)
     emit completionFailed(id, error);
 }
 
-void CompletionEngine::finalize(quint64 id,
-                                const CompletionInput &input,
-                                bool thinkingDisabled,
-                                bool retried,
-                                ApiStyle style,
+void CompletionEngine::finalize(const ActiveRequest &info,
                                 const QString &text,
                                 int reasoningChars,
                                 const QString &finishReason,
                                 const QByteArray &body)
 {
-    Q_UNUSED(style)
+    const quint64 id = info.id;
+    const CompletionInput &input = info.input;
     const Settings &s = settings();
     const QString model = s.effectiveModel();
 
     if (text.trimmed().isEmpty()) {
-        // Deep mode keeps thinking on: give the model more room before giving up.
-        if (input.deep && !retried) {
-            startRequest(id, input, false, true);
+        // Deep mode: retry once with thinking disabled and a larger token cap.
+        if (input.deep && !info.retried) {
+            startRequest(id, input, true, true, true, info.netRetries);
             return;
         }
         // The model spent the whole answer budget on its chain of thought and
         // never produced code. Retry once with thinking switched off.
-        if (reasoningChars > 0 && !thinkingDisabled && !retried && s.canDisableThinking()) {
+        if (reasoningChars > 0 && !info.thinkingDisabled && !info.retried && s.canDisableThinking()) {
             m_thinkingDisabledModels.insert(model);
-            startRequest(id, input, true, false);
+            startRequest(id, input, true, true, info.tokenBumped, info.netRetries);
             return;
         }
-        // Thinking is off (or absent) but the token cap was still exhausted.
-        if (finishReason == QLatin1String("length") && !retried) {
-            startRequest(id, input, true, true);
+        // Output cap exhausted: retry once with more tokens and thinking off.
+        if (finishReason == QLatin1String("length") && !info.tokenBumped) {
+            startRequest(id, input, true, true, true, info.netRetries);
+            return;
+        }
+
+        // Intentional empty answer from the model (e.g. cursor in a complete line
+        // or prompt rule "output nothing when ambiguous"): never treat this as a
+        // popup-worthy error for automatic requests. Just balance requestFinished.
+        if (!input.manual) {
+            emit completionFailed(id, QString());
             return;
         }
 
         QString message;
         if (reasoningChars > 0) {
-            message = Tr::tr("模型只思考没有输出代码（思考了 %1 个字符，已自动关闭思考重试）。"
-                             "请调大“最大输出 Token”，或在 设置 → QodeComplete 中把"
-                             "“思考模式”设为“强制关闭”。")
+            message = Tr::tr("模型只思考没有输出代码（思考了 %1 个字符）。"
+                             "请在 设置 → QodeComplete 中把“思考模式”设为“强制关闭”。")
                           .arg(reasoningChars);
         } else {
-            message = Tr::tr("接口没有返回可用的补全内容。");
+            message = Tr::tr("模型这次未给出补全建议（可在别的位置再按 Alt+\\ 重试）。");
         }
-        if (!body.isEmpty()) {
+        if (reasoningChars == 0 && !body.isEmpty() && !body.contains("\"finish_reason\"")) {
             const QString snippet = QString::fromUtf8(body.left(300)).trimmed();
             if (!snippet.isEmpty())
                 message += QLatin1String("\n") + snippet;
@@ -553,63 +614,79 @@ void CompletionEngine::onReplyFinished()
         // request was cancelled; nothing left to do
         return;
     }
-    ActiveRequest *req = m_requests.take(it.value());
+    const quint64 id = it.value();
+    ActiveRequest *req = m_requests.value(id);
     m_replyToRequest.erase(it);
+    const QNetworkReply::NetworkError netError = reply->error();
+    const QString netErrorText = reply->errorString();
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    QByteArray body = reply->readAll();
     reply->deleteLater();
     if (!req)
         return;
+    body = req->rawBody + body;
 
-    const quint64 id = req->id;
-    const CompletionInput input = req->input;
-    const bool thinkingDisabled = req->thinkingDisabled;
-    const bool retried = req->retried;
-    const ApiStyle style = req->style;
-    QString text = req->text;
-    QString finishReason = req->finishReason;
-    int reasoningChars = req->reasoningChars;
-    const bool sawSse = req->sawSse;
-    QByteArray body = req->rawBody + reply->readAll();
-    delete req;
-
-    if (reply->error() == QNetworkReply::OperationCanceledError) {
-        // aborted by completeRequest/failRequest
+    if (netError == QNetworkReply::OperationCanceledError) {
         return;
     }
 
-    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    // Detach reply from req (finished signal path owns reply lifetime now).
+    req->reply = nullptr;
 
-    if (reply->error() != QNetworkReply::NoError) {
-        // Some gateways reject the non-standard "thinking" switch with 400.
-        // Retry once without it so the request still succeeds.
-        if (status == 400 && thinkingDisabled && !retried) {
-            startRequest(id, input, false, true);
+    if (netError != QNetworkReply::NoError) {
+        // Transient transport failures (HTTP 0 / GOAWAY / connection reset / timeout)
+        // and 429/5xx: retry silently up to 2 times on HTTP/1.1.
+        const bool retryable = (status == 0) || status == 429 || status == 500
+                               || status == 502 || status == 503 || status == 504;
+        if (retryable && req->netRetries < 2) {
+            scheduleNetRetry(*req, req->netRetries == 0 ? 250 : 700);
             return;
         }
+
+        m_requests.remove(id);
+        delete req;
+
         QString detail = errorMessageFromJson(body);
         if (detail.isEmpty())
             detail = QString::fromUtf8(body.left(300));
         emit completionFailed(id,
                              Tr::tr("HTTP %1: %2\n%3")
                                  .arg(status)
-                                 .arg(reply->errorString(), detail));
+                                 .arg(netErrorText, detail));
+        return;
+    }
+
+    // Some gateways reject the non-standard "thinking" switch with 400 (non-error
+    // status path is handled below too, some Qt builds map 400 to NoError).
+    ActiveRequest info = *req;
+    QString text = req->text;
+    QString finishReason = req->finishReason;
+    int reasoningChars = req->reasoningChars;
+    const bool sawSse = req->sawSse;
+    m_requests.remove(id);
+    delete req;
+
+    if (status == 400 && info.thinkingDisabled && !info.retried && !text.size()) {
+        startRequest(id, info.input, false, true, info.tokenBumped, info.netRetries);
         return;
     }
 
     // flush the last line of a stream that did not end with a newline
     if (sawSse) {
         const QByteArray last = body.trimmed();
-        if (last.startsWith("data:")) {
+        const int lastNl = last.lastIndexOf('\n');
+        const QByteArray tailLine = (lastNl >= 0 ? last.mid(lastNl + 1) : last).trimmed();
+        if (tailLine.startsWith("data:") && tailLine != "data: [DONE]") {
             ActiveRequest tmp;
-            tmp.style = style;
+            tmp.style = info.style;
             tmp.text = text;
-            processLine(tmp, last);
+            processLine(tmp, tailLine);
             text = tmp.text;
             if (!tmp.finishReason.isEmpty())
                 finishReason = tmp.finishReason;
             reasoningChars += tmp.reasoningChars;
         }
-        finalize(id, input, thinkingDisabled, retried, style, text, reasoningChars, finishReason,
-                 QByteArray());
+        finalize(info, text, reasoningChars, finishReason, body);
         return;
     }
 
@@ -617,7 +694,7 @@ void CompletionEngine::onReplyFinished()
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (doc.isObject()) {
         ActiveRequest tmp;
-        tmp.style = style;
+        tmp.style = info.style;
         handlePlainJson(tmp, doc.object());
         text = tmp.text;
         reasoningChars += tmp.reasoningChars;
@@ -625,7 +702,7 @@ void CompletionEngine::onReplyFinished()
             finishReason = tmp.finishReason;
     }
 
-    finalize(id, input, thinkingDisabled, retried, style, text, reasoningChars, finishReason, body);
+    finalize(info, text, reasoningChars, finishReason, body);
 }
 
 } // namespace QodeComplete

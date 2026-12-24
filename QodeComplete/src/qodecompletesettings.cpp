@@ -402,7 +402,7 @@ Settings::Settings()
     thinkingMode.setDisplayStyle(Utils::SelectionAspect::DisplayStyle::ComboBox);
     thinkingMode.addOption(Tr::tr("自动（思考为空时自动关闭并重试）"));
     thinkingMode.addOption(Tr::tr("强制关闭（最快，推荐补全场景）"));
-    thinkingMode.setDefaultValue(0);
+    thinkingMode.setDefaultValue(1);
     thinkingMode.setToolTip(Tr::tr(
         "仅对支持 thinking 开关的模型（DeepSeek、GLM、Kimi、MiniMax、Qwen、Ling 等）生效，"
         "通过 {\"thinking\": {\"type\": \"disabled\"}} 关闭思考。关闭后补全从数秒降到约 1 秒，"

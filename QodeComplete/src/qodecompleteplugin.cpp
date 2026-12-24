@@ -59,7 +59,7 @@ void QodeCompletePlugin::initialize()
                     Tr::tr("QodeComplete 已在设置中关闭，请在 设置 → QodeComplete 中启用。"));
                 return;
             }
-            m_controller->requestCompletions(editor);
+            m_controller->requestCompletions(editor, true);
         }
     });
 

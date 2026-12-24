@@ -18,6 +18,7 @@
 #include <texteditor/texteditor.h>
 #include <texteditor/textmark.h>
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -369,7 +370,7 @@ void CompletionController::scheduleRequest(TextEditor::TextEditorWidget *editor)
     timer->start(settings().requestDelayMs());
 }
 
-void CompletionController::requestCompletions(TextEditor::TextEditorWidget *editor)
+void CompletionController::requestCompletions(TextEditor::TextEditorWidget *editor, bool manual)
 {
     const Settings &s = settings();
     if (!s.enabled())
@@ -410,6 +411,7 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
     CompletionInput input;
     input.filePath = textDocument->filePath().toUrlishString();
     input.language = language;
+    input.manual = manual;
 
     if (jump) {
         // The model continues on the line below the comment, so the marker sits
@@ -443,7 +445,7 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
     }
 
     const quint64 requestId = ++m_lastRequestId;
-    m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine, input.suffix});
+    m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine, input.suffix, manual});
     m_requestEditors.insert(requestId, editor);
 
     emit requestStarted(requestId);
@@ -486,11 +488,36 @@ void CompletionController::handleCompletionFailed(quint64 requestId, const QStri
     if (editorIt == m_requestEditors.end())
         return;
 
+    bool manual = false;
+    for (auto it = m_runningRequests.constBegin(); it != m_runningRequests.constEnd(); ++it) {
+        if (it.value().id == requestId) {
+            manual = it.value().manual;
+            break;
+        }
+    }
+
     m_requestEditors.erase(editorIt);
     dropRunningRequestById(requestId);
     emit requestFinished(requestId);
 
-    MessageManager::writeDisrupting(Tr::tr("QodeComplete：%1").arg(error));
+    // Automatic background failures (empty answer, transient errors after silent
+    // retries) never disrupt the editor. Only write non-disrupting lines to the
+    // General Messages pane, throttling identical messages.
+    if (error.isEmpty() && !manual)
+        return;
+
+    const QString full = Tr::tr("QodeComplete：%1")
+                             .arg(error.isEmpty()
+                                      ? Tr::tr("模型这次未给出补全建议（可换个位置再按 Alt+\\ 重试）。")
+                                      : error);
+    static QString s_lastMessage;
+    static qint64 s_lastMs = 0;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (full == s_lastMessage && nowMs - s_lastMs < 5000)
+        return;
+    s_lastMessage = full;
+    s_lastMs = nowMs;
+    MessageManager::writeSilently(full);
 }
 
 void CompletionController::dropRunningRequestById(quint64 requestId)
