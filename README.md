@@ -8,7 +8,7 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 |---|---|
 | 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
 | 当前版本 | **1.0.9** |
-| 下载 | [Releases](../../releases) → `QodeComplete-1.1.2-qtcreator21-win64.zip` |
+| 下载 | [Releases](../../releases) → `QodeComplete-1.1.3-qtcreator21-win64.zip` |
 | 许可 | GPL-3.0-or-later（含 GPLv3 §7(b) 附加署名条款） |
 
 > 插件与 Qt Creator 版本、编译工具链绑定，不能装进 MinGW 版或其他 Qt Creator 版本。
@@ -30,7 +30,7 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 
 ## 快速开始
 
-1. 下载 `QodeComplete-1.1.2-qtcreator21-win64.zip`
+1. 下载 `QodeComplete-1.1.3-qtcreator21-win64.zip`
 2. Qt Creator → **帮助 → 关于插件（About Plugins）→ Install Plugin…** → 选择该 zip → 重启
 3. **编辑 → Preferences（选项）→ QodeComplete**，填 Base URL、API Key、模型名，**思考模式选"强制关闭"**
 
@@ -99,3 +99,14 @@ QodeComplete 是 [QodeAssist](https://github.com/Palm1r/QodeAssist)（作者 Pet
 
 - 许可全文：[LICENSE](LICENSE)（GPLv3 全文 + 附加署名条款，与 `QodeComplete/LICENSE` 相同）、[COPYING](COPYING)（标准 GPLv3 全文）
 - 派生关系与改动清单：[QodeComplete/NOTICE.md](QodeComplete/NOTICE.md)
+
+
+## Next Edit Suggestions (NES / 下一处联动修改, 1.1.3+)
+
+按 `Alt+J`（可在 工具 → 选项 → 环境 → 键盘 中搜索 `QodeComplete.NextEdit` 修改）：
+根据你最近改过的代码（改类名、函数名、参数、字段等）预测文件里其他需要跟着改的位置，自动跳过去显示灰字预览。
+- `Tab`：接受当前预览并自动跳到下一处
+- `Alt+J`：跳到下一处（跳过当前处）/ 无预览时发起预测
+- `Esc`：取消全部剩余预览
+
+纯重命名类名/变量名推荐先用 Qt Creator 自带的 `Ctrl+Shift+R`（Rename Symbol Under Cursor）做语义级全项目替换，再用 `Alt+J` 处理参数变化、逻辑适配和字符串槽名等 AI 级联修改。

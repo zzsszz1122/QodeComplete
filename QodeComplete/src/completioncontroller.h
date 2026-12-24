@@ -9,6 +9,8 @@
 #include <QPointer>
 #include <QTimer>
 
+class QTextDocument;
+
 namespace TextEditor {
 class TextDocument;
 class TextEditorWidget;
@@ -28,6 +30,9 @@ public:
     ~CompletionController() override;
 
     void requestCompletions(TextEditor::TextEditorWidget *editor, bool manual = false);
+    // Next Edit Suggestions (Alt+J): predict follow-up edits across the file and
+    // walk them with Tab (accept & jump) / Alt+J (skip) / Esc (dismiss all).
+    void requestNextEdit(TextEditor::TextEditorWidget *editor);
 
 signals:
     void requestStarted(quint64 requestId);
@@ -56,11 +61,55 @@ private:
     void cancelRunningRequest(TextEditor::TextEditorWidget *editor);
     void dropRunningRequestById(quint64 requestId);
     void trackEditor(TextEditor::TextEditorWidget *editor);
-    void addJumpMark(TextEditor::TextEditorWidget *editor, int lineNumber);
+    void addJumpMark(TextEditor::TextEditorWidget *editor,
+                     int lineNumber,
+                     const QString &toolTip = QString());
     void clearJumpMark(TextEditor::TextEditorWidget *editor);
     void pruneJumpMarks();
     void updateEscalation(TextEditor::TextEditorWidget *editor);
     QString collectRelatedContext(TextEditor::TextEditorWidget *editor) const;
+
+    struct NextEditItem
+    {
+        int line = 1;        // 1-based hint line number
+        QString oldText;     // expected full text of that line
+        QString newText;     // replacement text ('\n' allowed; empty deletes the line)
+    };
+
+    struct NextEditSession
+    {
+        QList<NextEditItem> items;
+        int current = 0;
+        int originLine = 1;
+        bool active = false;
+        bool advancing = false;
+    };
+
+    struct EditHistoryEntry
+    {
+        qint64 timeMs = 0;
+        int line = 1;
+        QString oldLine;
+        QString newLine;
+    };
+
+    void requestNextEditInternal(TextEditor::TextEditorWidget *editor, bool manual);
+    void handleNextEditResult(TextEditor::TextEditorWidget *editor,
+                              const QString &text,
+                              bool manual,
+                              int originLine);
+    QList<NextEditItem> parseNextEditItems(const QString &text,
+                                          QTextDocument *doc) const;
+    int locateNextEditBlock(QTextDocument *doc, const NextEditItem &item) const;
+    void showCurrentNextEdit(TextEditor::TextEditorWidget *editor);
+    void skipCurrentNextEdit(TextEditor::TextEditorWidget *editor);
+    void clearNextEdit(TextEditor::TextEditorWidget *editor);
+    void recordEditHistory(TextEditor::TextDocument *document,
+                           int position,
+                           int charsRemoved,
+                           int charsAdded);
+    QString recentEditHistoryText(TextEditor::TextDocument *document) const;
+    QString numberedCodeWindow(QTextDocument *doc, int centerLine, int otherLine) const;
 
     struct RunningRequest
     {
@@ -71,6 +120,8 @@ private:
         int markLine = -1;
         QString suffix;
         bool manual = false;
+        bool nextEdit = false;
+        int originLine = 1;
     };
 
     // Counts completions that did not change the number of lines in the document.
@@ -90,6 +141,10 @@ private:
     QHash<quint64, QPointer<TextEditor::TextEditorWidget>> m_requestEditors;
     QHash<TextEditor::TextEditorWidget *, TextEditor::TextMark *> m_jumpMarks;
     QHash<TextEditor::TextEditorWidget *, EscalationState> m_escalation;
+    QHash<TextEditor::TextDocument *, QString> m_docSnapshots;
+    QHash<TextEditor::TextDocument *, QList<EditHistoryEntry>> m_editHistory;
+    QHash<TextEditor::TextEditorWidget *, NextEditSession> m_nextEditSessions;
+    QHash<TextEditor::TextEditorWidget *, QTimer *> m_nextEditTimers;
     QTimer m_markWatch;
     quint64 m_lastRequestId = 0;
     int m_recentCharCount = 0;

@@ -31,6 +31,7 @@ private:
     CompletionController *m_controller = nullptr;
     ::QToolButton *m_statusButton = nullptr;
     int m_runningRequests = 0;
+    bool m_configErrorShown = false;
 };
 
 } // namespace QodeComplete

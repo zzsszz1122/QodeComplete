@@ -53,6 +53,7 @@ const char KEY_THINKING_MODE[] = "ThinkingMode";
 const char KEY_REASONING_EFFORT[] = "ReasoningEffort";
 const char KEY_SYSTEM_PROMPT[] = "SystemPrompt";
 const char KEY_COMMENT_JUMP[] = "CommentLineJump";
+const char KEY_NEXT_EDIT_AUTO[] = "NextEditAuto";
 const char KEY_DEEP_FALLBACK[] = "DeepFallback";
 const char KEY_DEEP_FILES[] = "DeepContextFiles";
 const char KEY_DEEP_CHARS[] = "DeepContextChars";
@@ -427,6 +428,16 @@ Settings::Settings()
     commentLineJump.setToolTip(Tr::tr(
         "光标停在只含注释的行末时，把补全写到下一行并在行号旁显示绿色对勾（点击或按 Tab 接受）。"));
 
+    nextEditAuto.setSettingsKey(GROUP, KEY_NEXT_EDIT_AUTO);
+    nextEditAuto.setLabelText(Tr::tr("自动预测下一处联动修改（NES）"));
+    nextEditAuto.setDefaultValue(false);
+    nextEditAuto.setToolTip(Tr::tr(
+        "默认关闭，避免额外消耗 Token。\n"
+        "无论是否开启此项，随时可以按 Alt+J 请求“下一处联动修改”：根据你最近的编辑历史，\n"
+        "预测文件中其他需要跟着改的位置（改类名/函数名/参数后的关联行），自动跳过去显示灰字预览，\n"
+        "按 Tab 接受并跳到下一处，Esc 取消。\n"
+        "开启此项后，删除或修改已有代码并停顿约 1.2 秒也会自动发起预测（仅预测，不自动改代码）。"));
+
     fastCrossFile.setSettingsKey(GROUP, KEY_FAST_CROSS_FILE);
     fastCrossFile.setLabelText(Tr::tr("启用快速跨文件上下文（推荐）"));
     fastCrossFile.setDefaultValue(true);
@@ -520,6 +531,7 @@ Settings::Settings()
                         contextLinesAfter, br,
                         timeoutSec, br,
                         commentLineJump, br,
+                        nextEditAuto, br,
                         fastCrossFile, br,
                         fastCrossFileChars, br,
                         deepFallback, br,

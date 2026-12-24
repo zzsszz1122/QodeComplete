@@ -46,6 +46,26 @@ void QodeCompletePlugin::initialize()
         setStatus(id, false);
     });
 
+    connect(m_engine, &CompletionEngine::configError, this, [this](const QString &msg) {
+        MessageManager::writeSilently(Tr::tr("QodeComplete 配置错误：%1").arg(msg));
+        m_configErrorShown = true;
+        if (m_statusButton) {
+            m_statusButton->setText(Tr::tr("QodeComplete（模型/密钥被拒绝，点此修复）"));
+            m_statusButton->setStyleSheet(QStringLiteral("color: #e06c75; font-weight: bold;"));
+            m_statusButton->setToolTip(msg);
+        }
+    });
+    connect(m_engine, &CompletionEngine::completionReady, this,
+            [this](quint64, const QString &text) {
+        if (m_configErrorShown && !text.isEmpty()) {
+            m_configErrorShown = false;
+            if (m_statusButton) {
+                m_statusButton->setStyleSheet(QString());
+                m_statusButton->setText(QStringLiteral("QodeComplete"));
+            }
+        }
+    });
+
     // Manual trigger: Alt+\ (configurable in Tools > Options > Environment > Keyboard)
     ActionBuilder requestAction(this, "QodeComplete.RequestSuggestion");
     requestAction.setText(Tr::tr("请求 AI 代码补全"));
@@ -60,6 +80,26 @@ void QodeCompletePlugin::initialize()
                 return;
             }
             m_controller->requestCompletions(editor, true);
+        }
+    });
+
+    // Next Edit Suggestions (NES): predict follow-up edits elsewhere in the file
+    // and walk them with Tab (accept & next), Alt+J (next/skip), Esc (dismiss).
+    ActionBuilder nextEditAction(this, "QodeComplete.NextEdit");
+    nextEditAction.setText(Tr::tr("AI 下一处联动修改 (NES)"));
+    nextEditAction.setToolTip(Tr::tr(
+        "根据你最近的编辑（如改了类名/函数名/参数），预测文件中其他需要跟着修改的位置并跳过去。\n"
+        "按 Alt+J 发起或跳到下一处；在预览处按 Tab 接受并自动跳到下一处；Esc 取消全部。"));
+    nextEditAction.setDefaultKeySequence(QKeySequence(Qt::ALT | Qt::Key_J));
+    nextEditAction.addToContainer(Core::Constants::M_TOOLS, Core::Constants::G_DEFAULT_TWO);
+    nextEditAction.addOnTriggered(this, [this] {
+        if (auto *editor = TextEditor::TextEditorWidget::currentTextEditorWidget()) {
+            if (!settings().enabled()) {
+                MessageManager::writeDisrupting(
+                    Tr::tr("QodeComplete 已在设置中关闭，请在 设置 → QodeComplete 中启用。"));
+                return;
+            }
+            m_controller->requestNextEdit(editor);
         }
     });
 
@@ -99,6 +139,8 @@ void QodeCompletePlugin::setStatus(quint64 requestId, bool started)
     if (!m_statusButton)
         return;
 
+    if (m_configErrorShown)
+        return;
     const bool enabled = settings().enabled();
     if (m_runningRequests > 0) {
         m_statusButton->setText(Tr::tr("QodeComplete ⋯ 正在生成"));
@@ -108,7 +150,7 @@ void QodeCompletePlugin::setStatus(quint64 requestId, bool started)
         m_statusButton->setToolTip(Tr::tr("QodeComplete 已关闭，点击打开设置。"));
     } else {
         m_statusButton->setText("QodeComplete");
-        m_statusButton->setToolTip(Tr::tr("QodeComplete：AI 代码补全 (Alt+\\ 请求补全)。点击打开设置。"));
+        m_statusButton->setToolTip(Tr::tr("QodeComplete：AI 补全 (Alt+\\) / 下一处联动修改 (Alt+J)。点击打开设置。"));
     }
 }
 

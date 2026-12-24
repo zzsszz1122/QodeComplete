@@ -42,6 +42,50 @@ QString buildUserMessage(const CompletionInput &input)
     return message;
 }
 
+const char kNextEditSystemPrompt[] =
+    "You are a Next-Edit-Suggestion engine (like GitHub Copilot NES / Cursor Tab) for a Qt/C++ IDE.\n"
+    "Given the user's RECENT EDITS and the current file, predict 0 to 6 FOLLOW-UP edits at OTHER "
+    "places in the file that now need to change to stay consistent (e.g. a class/method/member was "
+    "renamed, a function signature or parameter changed, a struct field or signal/slot name changed, "
+    "or an earlier change breaks logic further down).\n"
+    "Rules:\n"
+    "1. NEVER undo, revert, or re-edit what the user just changed in Recent edits. Do NOT edit the line "
+    "the user just edited unless absolutely necessary; prefer OTHER affected lines (declarations, "
+    "definitions, call sites, connect() lines, string-based SLOT(...) names, adjacent logic).\n"
+    "2. Only use exact identifiers visible in the code or Project context. Never invent ui-> widget "
+    "names or member names.\n"
+    "3. Each edit item MUST target ONE single existing line:\n"
+    "   {\"line\": <1-based line number integer>, \"old\": \"<the exact full text of that line, verbatim "
+    "with leading spaces>\", \"new\": \"<replacement text for that line; may contain \\n for multiple "
+    "lines; use empty string to delete the line>\"}\n"
+    "   To change several consecutive lines, emit several separate items (one per line).\n"
+    "4. Skip edits that make no real change. Keep edits small and high-confidence.\n"
+    "5. Output STRICT JSON array ONLY: no markdown fences, no comments, no explanation. "
+    "If nothing clearly needs to change, output []";
+
+QString buildNextEditUserMessage(const CompletionInput &input)
+{
+    // Stable cross-file context first (server prefix-cache friendly), changing file lines last.
+    QString message;
+    if (!input.language.isEmpty())
+        message += QStringLiteral("Language: %1\n\n").arg(input.language);
+    if (!input.extraContext.isEmpty()) {
+        message += QStringLiteral("Project context (exact identifiers; never invent names):\n%1\n\n")
+                       .arg(input.extraContext);
+    }
+    const int slash = input.filePath.lastIndexOf(QLatin1Char('/'));
+    const QString fileName = slash >= 0 ? input.filePath.mid(slash + 1) : input.filePath;
+    message += QStringLiteral("File: %1\n").arg(fileName);
+    message += QStringLiteral("Recent user edits (oldest first, NEVER revert them):\n");
+    message += input.recentEdits.isEmpty() ? QStringLiteral("(no edit history recorded)\n")
+                                          : input.recentEdits;
+    message += QStringLiteral("\nCurrent file lines with 1-based line numbers (\"L<num>: \" prefix is "
+                              "NOT part of the line text; omit it in \"old\"):\n");
+    message += input.prefix;
+    message += QStringLiteral("\n<end_of_file>\nReturn ONLY the JSON array of follow-up edits.");
+    return message;
+}
+
 QString errorMessageFromJson(const QByteArray &data)
 {
     const QJsonDocument doc = QJsonDocument::fromJson(data);
@@ -104,8 +148,9 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // models, which always think and reject unknown parameters.
     const bool sendThinkingSwitch = !input.deep && disableThinking && !reasoning
                                     && s.canDisableThinking();
-    const QString system = s.systemPrompt().trimmed();
-    const QString user = buildUserMessage(input);
+    const QString system = input.nextEdit ? QString::fromLatin1(kNextEditSystemPrompt)
+                                          : s.systemPrompt().trimmed();
+    const QString user = input.nextEdit ? buildNextEditUserMessage(input) : buildUserMessage(input);
 
     QJsonObject payload;
     payload["model"] = model;
@@ -114,6 +159,8 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // Reasoning models spend output tokens on thinking first; too small a cap
     // would leave no room for the actual completion text.
     qint64 cap = s.maxOutputTokens();
+    if (input.nextEdit)
+        cap = std::max<qint64>(cap, 1024);
     if (input.deep)
         cap = std::max<qint64>(cap, 2048);
     if (reasoning)
@@ -153,7 +200,7 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
                 payload["reasoning_effort"] = effort;
         } else {
             payload["max_tokens"] = maxTokens;
-            payload["temperature"] = s.temperature();
+            payload["temperature"] = input.nextEdit ? std::min(s.temperature(), 0.2) : s.temperature();
             if (sendThinkingSwitch)
                 payload["thinking"] = QJsonObject{{"type", "disabled"}};
         }
@@ -173,8 +220,9 @@ void CompletionEngine::request(quint64 requestId, const CompletionInput &input)
         return;
     }
 
-    const bool disableThinking = !input.deep
-                                 && (s.thinkingDisabled() || m_thinkingDisabledModels.contains(model));
+    const bool disableThinking = input.nextEdit
+                                 || (!input.deep
+                                     && (s.thinkingDisabled() || m_thinkingDisabledModels.contains(model)));
     startRequest(requestId, input, disableThinking, false, false, 0);
 }
 
@@ -552,6 +600,22 @@ void CompletionEngine::finalize(const ActiveRequest &info,
     const Settings &s = settings();
     const QString model = s.effectiveModel();
 
+    if (input.nextEdit) {
+        // NES empty output means "no follow-up edit needed": hand it back to the
+        // controller silently instead of running completion retries.
+        if (text.trimmed().isEmpty()) {
+            emit completionReady(id, QString());
+            return;
+        }
+        QString cleanedText = text;
+        static const QString endMarker = QStringLiteral("<end_of_context>");
+        const int markerIdx = cleanedText.indexOf(endMarker);
+        if (markerIdx >= 0)
+            cleanedText = cleanedText.left(markerIdx);
+        emit completionReady(id, cleanedText);
+        return;
+    }
+
     if (text.trimmed().isEmpty()) {
         // Deep mode: retry once with thinking disabled and a larger token cap.
         if (input.deep && !info.retried) {
@@ -649,6 +713,12 @@ void CompletionEngine::onReplyFinished()
         QString detail = errorMessageFromJson(body);
         if (detail.isEmpty())
             detail = QString::fromUtf8(body.left(300));
+        if (status == 401 || status == 403) {
+            const QString msg = Tr::tr("模型“%1”被接口拒绝（HTTP %2：%3）。请打开 设置 → QodeComplete，"
+                                       "点“获取模型列表”选择一个该网关实际支持的模型（或检查 API Key 权限）。")
+                                    .arg(settings().effectiveModel()).arg(status).arg(detail);
+            emit configError(msg);
+        }
         emit completionFailed(id,
                              Tr::tr("HTTP %1: %2\n%3")
                                  .arg(status)

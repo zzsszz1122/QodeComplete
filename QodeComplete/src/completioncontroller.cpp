@@ -17,16 +17,24 @@
 #include <texteditor/textdocument.h>
 #include <texteditor/texteditor.h>
 #include <texteditor/textmark.h>
+#include <texteditor/textsuggestion.h>
 
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QKeyEvent>
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextCursor>
 
+#include <algorithm>
+
+#include <climits>
 #include <functional>
 
 using namespace Utils;
@@ -173,7 +181,10 @@ bool isCommentOnlyLine(const QString &leftText, const QString &language)
 class JumpMark : public TextEditor::TextMark
 {
 public:
-    JumpMark(TextEditor::TextDocument *document, int lineNumber, std::function<void()> onClicked)
+    JumpMark(TextEditor::TextDocument *document,
+             int lineNumber,
+             std::function<void()> onClicked,
+             const QString &toolTip = QString())
         : TextEditor::TextMark(document, lineNumber, category())
         , m_onClicked(std::move(onClicked))
     {
@@ -181,7 +192,9 @@ public:
         if (markIcon.isNull())
             markIcon = QIcon(QStringLiteral(":/qodecomplete/check.svg"));
         setIcon(markIcon);
-        setToolTip(Tr::tr("QodeComplete：点击接受下一行的补全（也可按 Tab）"));
+        setToolTip(toolTip.isEmpty()
+                       ? Tr::tr("QodeComplete：点击接受下一行的补全（也可按 Tab）")
+                       : toolTip);
         setPriority(TextEditor::TextMark::NormalPriority);
     }
 
@@ -200,6 +213,133 @@ private:
     }
 
     std::function<void()> m_onClicked;
+};
+
+// Find the best QTextBlock matching a line hint + expected verbatim text.
+QTextBlock findMatchingLineBlock(QTextDocument *doc, int lineHint, const QString &oldLine)
+{
+    if (!doc || oldLine.isEmpty() || doc->blockCount() == 0)
+        return {};
+    const int hint = qBound(0, lineHint - 1, doc->blockCount() - 1);
+
+    auto searchRange = [&](int from, int to, bool exact) -> QTextBlock {
+        int bestDist = INT_MAX;
+        QTextBlock best;
+        for (int b = from; b <= to; ++b) {
+            const QTextBlock block = doc->findBlockByNumber(b);
+            if (!block.isValid())
+                continue;
+            const bool match = exact ? (block.text() == oldLine)
+                                     : (block.text().trimmed() == oldLine.trimmed());
+            if (match && qAbs(b - hint) < bestDist) {
+                bestDist = qAbs(b - hint);
+                best = block;
+            }
+        }
+        return best;
+    };
+
+    const int lo = qMax(0, hint - 40);
+    const int hi = qMin(doc->blockCount() - 1, hint + 40);
+    QTextBlock found = searchRange(lo, hi, true);
+    if (found.isValid())
+        return found;
+    found = searchRange(0, doc->blockCount() - 1, true);
+    if (found.isValid())
+        return found;
+    found = searchRange(lo, hi, false);
+    if (found.isValid())
+        return found;
+    return searchRange(0, doc->blockCount() - 1, false);
+}
+
+// Native-QtCreator inline suggestion subclass that replaces ONE whole line
+// (and optionally expands it into multiple lines). Reuses Qt Creator's native
+// ghost-text painting, Tab-to-apply action and gutter marker.
+class NextEditSuggestion : public TextEditor::TextSuggestion
+{
+public:
+    NextEditSuggestion(const Data &data,
+                       TextEditor::TextEditorWidget *editor,
+                       int lineHint,
+                       const QString &oldLine,
+                       const QString &newText,
+                       std::function<void()> onApplied)
+        : TextEditor::TextSuggestion(data, editor->document())
+        , m_editor(editor)
+        , m_doc(editor->document())
+        , m_lineHint(lineHint)
+        , m_oldLine(oldLine)
+        , m_newText(newText)
+        , m_expectedPos(data.position.toPositionInDocument(m_doc))
+        , m_onApplied(std::move(onApplied))
+    {
+        replacementDocument()->setPlainText(newText);
+    }
+
+    bool apply() override
+    {
+        if (!m_doc || !m_editor || m_editor->isReadOnly())
+            return false;
+        const QTextBlock block = findMatchingLineBlock(m_doc, m_lineHint, m_oldLine);
+        if (!block.isValid())
+            return false;
+
+        int startPos = block.position();
+        int endPos = block.position() + block.text().size();
+        QString replacement = m_newText;
+
+        if (replacement.isEmpty()) {
+            // Delete the line together with its line break.
+            if (block.next().isValid()) {
+                endPos = block.next().position();
+            } else if (block.previous().isValid()) {
+                startPos = block.previous().position() + block.previous().text().size();
+            }
+        } else if (m_oldLine != block.text()) {
+            // Old line matched after trimming: preserve original indentation.
+            const QString origIndent = block.text().left(
+                block.text().indexOf(QRegularExpression(QStringLiteral("\\S"))));
+            const QString replIndent = replacement.left(
+                replacement.indexOf(QRegularExpression(QStringLiteral("\\S"))));
+            if (!origIndent.isEmpty() && replIndent.isEmpty())
+                replacement = origIndent + replacement;
+        }
+
+        QTextCursor editCursor(m_doc);
+        editCursor.setPosition(startPos);
+        editCursor.setPosition(endPos, QTextCursor::KeepAnchor);
+        editCursor.beginEditBlock();
+        editCursor.insertText(replacement);
+        editCursor.endEditBlock();
+
+        if (m_editor)
+            m_editor->clearSuggestion();
+
+        // Never re-enter insertSuggestion from inside apply(): the editor action
+        // stack still references this TextSuggestion object until apply() returns.
+        if (m_onApplied) {
+            const auto cb = m_onApplied;
+            QTimer::singleShot(0, m_doc, [cb]() mutable { cb(); });
+        }
+        return true;
+    }
+
+    bool filterSuggestions(TextEditor::TextEditorWidget *widget) override
+    {
+        if (!widget || !m_doc)
+            return false;
+        return widget->textCursor().position() == m_expectedPos;
+    }
+
+private:
+    QPointer<TextEditor::TextEditorWidget> m_editor;
+    QTextDocument *m_doc = nullptr;
+    int m_lineHint = 1;
+    QString m_oldLine;
+    QString m_newText;
+    int m_expectedPos = 0;
+    std::function<void()> m_onApplied;
 };
 
 } // namespace
@@ -262,6 +402,8 @@ void CompletionController::openDocument(TextEditor::TextDocument *document)
         });
 
     m_documentConnections.insert(document, connection);
+    if (!m_docSnapshots.contains(document))
+        m_docSnapshots.insert(document, document->plainText());
 
     // Esc cancels a running request and hides the progress indicator.
     const QList<BaseTextEditor *> editors = BaseTextEditor::textEditorsForDocument(document);
@@ -278,6 +420,8 @@ void CompletionController::closeDocument(TextEditor::TextDocument *document)
         return;
     disconnect(it.value());
     m_documentConnections.erase(it);
+    m_docSnapshots.remove(document);
+    m_editHistory.remove(document);
 
     // Marks of a closed document must not outlive it.
     pruneJumpMarks();
@@ -290,6 +434,11 @@ void CompletionController::handleDocumentChanged(TextEditor::TextDocument *docum
 {
     const Settings &s = settings();
 
+    // Always track user edits (including deletions and in-place replacements)
+    // so Next Edit Suggestions knows what was just renamed/changed.
+    if (s.enabled())
+        recordEditHistory(document, position, charsRemoved, charsAdded);
+
     if (!s.enabled() || isManualOnly())
         return;
 
@@ -300,6 +449,25 @@ void CompletionController::handleDocumentChanged(TextEditor::TextDocument *docum
     TextEditorWidget *widget = textEditor->editorWidget();
     if (!widget || widget->isReadOnly() || widget->multiTextCursor().hasMultipleCursors())
         return;
+
+    // Optional automatic NES: deleting or replacing existing code (e.g. renaming
+    // a class/function right before its other occurrences) schedules a prediction.
+    if (s.nextEditAuto() && charsRemoved > 0) {
+        QTimer *&nesTimer = m_nextEditTimers[widget];
+        if (!nesTimer) {
+            nesTimer = new QTimer(this);
+            nesTimer->setSingleShot(true);
+            connect(nesTimer, &QTimer::timeout, this, [this, widget]() {
+                if (m_runningRequests.contains(widget))
+                    return;
+                requestNextEditInternal(widget, false);
+            });
+            connect(widget, &QObject::destroyed, this, [this, widget]() {
+                m_nextEditTimers.remove(widget);
+            });
+        }
+        nesTimer->start(1200);
+    }
 
     if (widget->textCursor().hasSelection())
         return;
@@ -386,6 +554,7 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
 
     cancelRunningRequest(editor);
     trackEditor(editor);
+    clearNextEdit(editor);
     clearJumpMark(editor);
 
     const int position = cursor.mainCursor().position();
@@ -478,6 +647,10 @@ void CompletionController::handleCompletionReady(quint64 requestId, const QStrin
     m_runningRequests.erase(runningIt);
 
     emit requestFinished(requestId);
+    if (running.nextEdit) {
+        handleNextEditResult(editor, text, running.manual, running.originLine);
+        return;
+    }
     applyCompletion(editor, text, running.position, running.jump, running.anchor, running.markLine, running.suffix);
     updateEscalation(editor);
 }
@@ -489,9 +662,11 @@ void CompletionController::handleCompletionFailed(quint64 requestId, const QStri
         return;
 
     bool manual = false;
+    bool nextEdit = false;
     for (auto it = m_runningRequests.constBegin(); it != m_runningRequests.constEnd(); ++it) {
         if (it.value().id == requestId) {
             manual = it.value().manual;
+            nextEdit = it.value().nextEdit;
             break;
         }
     }
@@ -506,10 +681,11 @@ void CompletionController::handleCompletionFailed(quint64 requestId, const QStri
     if (error.isEmpty() && !manual)
         return;
 
+    QString fallbackMsg = Tr::tr("模型这次未给出补全建议（可换个位置再按 Alt+\\ 重试）。");
+    if (nextEdit)
+        fallbackMsg = Tr::tr("下一处联动修改预测未完成（可再按 Alt+J 重试）。");
     const QString full = Tr::tr("QodeComplete：%1")
-                             .arg(error.isEmpty()
-                                      ? Tr::tr("模型这次未给出补全建议（可换个位置再按 Alt+\\ 重试）。")
-                                      : error);
+                             .arg(error.isEmpty() ? fallbackMsg : error);
     static QString s_lastMessage;
     static qint64 s_lastMs = 0;
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
@@ -657,6 +833,7 @@ void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)
         = connect(editor, &QObject::destroyed, this, [this, editor]() {
               m_editorDestroyedConnections.remove(editor);
               m_escalation.remove(editor);
+              m_nextEditSessions.remove(editor);
               TextEditor::TextMark *mark = m_jumpMarks.take(editor);
               if (mark)
                   delete mark;
@@ -664,7 +841,9 @@ void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)
     m_editorDestroyedConnections.insert(editor, connection);
 }
 
-void CompletionController::addJumpMark(TextEditor::TextEditorWidget *editor, int lineNumber)
+void CompletionController::addJumpMark(TextEditor::TextEditorWidget *editor,
+                                       int lineNumber,
+                                       const QString &toolTip)
 {
     if (lineNumber < 1)
         return;
@@ -679,9 +858,10 @@ void CompletionController::addJumpMark(TextEditor::TextEditorWidget *editor, int
             return;
         if (TextSuggestion *suggestion = guard->currentSuggestion()) {
             suggestion->apply();
-            guard->clearSuggestion();
+            if (guard->suggestionVisible())
+                guard->clearSuggestion();
         }
-    });
+    }, toolTip);
     m_jumpMarks.insert(editor, mark);
 
     if (!m_markWatch.isActive())
@@ -717,6 +897,12 @@ void CompletionController::pruneJumpMarks()
             document->removeMark(mark);
         delete mark;
         it = m_jumpMarks.erase(it);
+
+        auto sIt = m_nextEditSessions.find(editor);
+        if (sIt != m_nextEditSessions.end() && sIt->active && !sIt->advancing) {
+            sIt->active = false;
+            m_nextEditSessions.erase(sIt);
+        }
     }
 
     if (m_jumpMarks.isEmpty())
@@ -812,12 +998,437 @@ bool CompletionController::eventFilter(QObject *watched, QEvent *event)
             if (auto *editor = qobject_cast<TextEditorWidget *>(watched)) {
                 if (QTimer *timer = m_debounceTimers.value(editor); timer && timer->isActive())
                     timer->stop();
+                if (QTimer *nesTimer = m_nextEditTimers.value(editor); nesTimer && nesTimer->isActive())
+                    nesTimer->stop();
                 cancelRunningRequest(editor);
+                clearNextEdit(editor);
                 clearJumpMark(editor);
             }
         }
     }
     return QObject::eventFilter(watched, event);
+}
+
+// ---------------------------------------------------------------------------
+// Next Edit Suggestions (NES / Alt+J) — Copilot NES & Cursor Tab style
+// ---------------------------------------------------------------------------
+
+void CompletionController::requestNextEdit(TextEditor::TextEditorWidget *editor)
+{
+    if (!editor || !settings().enabled())
+        return;
+    // If an NES preview is already showing, pressing Alt+J again skips to the
+    // next predicted edit (consistent with Copilot/Cursor NES navigation).
+    if (editor->suggestionVisible() && m_nextEditSessions.value(editor).active) {
+        skipCurrentNextEdit(editor);
+        return;
+    }
+    requestNextEditInternal(editor, true);
+}
+
+void CompletionController::requestNextEditInternal(TextEditor::TextEditorWidget *editor, bool manual)
+{
+    const Settings &s = settings();
+    if (!s.enabled() || editor->isReadOnly())
+        return;
+
+    trackEditor(editor);
+    cancelRunningRequest(editor);
+    clearNextEdit(editor);
+    if (editor->suggestionVisible())
+        editor->clearSuggestion();
+    clearJumpMark(editor);
+
+    QTextDocument *doc = editor->document();
+    TextDocument *textDocument = editor->textDocument();
+    if (!doc || !textDocument)
+        return;
+
+    int originLine = editor->textCursor().blockNumber() + 1;
+    const auto histIt = m_editHistory.constFind(textDocument);
+    if (histIt != m_editHistory.constEnd() && !histIt.value().isEmpty())
+        originLine = histIt.value().constLast().line;
+
+    const int cursorLine = editor->textCursor().blockNumber() + 1;
+    CompletionInput input;
+    input.filePath = textDocument->filePath().toUrlishString();
+    input.language = languageForDocument(textDocument);
+    input.manual = manual;
+    input.nextEdit = true;
+    input.deep = false;
+    input.editFocusLine = originLine;
+    input.recentEdits = recentEditHistoryText(textDocument);
+    input.prefix = numberedCodeWindow(doc, originLine, cursorLine);
+
+    if (s.fastCrossFile()) {
+        const QTextBlock centerBlock = doc->findBlockByNumber(qBound(0, originLine - 1, doc->blockCount() - 1));
+        input.extraContext = ContextProvider::collect(textDocument,
+                                                      centerBlock.text(),
+                                                      qMin(s.fastCrossFileChars(), 3000));
+    }
+
+    const quint64 requestId = ++m_lastRequestId;
+    RunningRequest rr;
+    rr.id = requestId;
+    rr.position = editor->textCursor().position();
+    rr.suffix = textAfter(doc, rr.position, s.contextLinesAfter());
+    rr.manual = manual;
+    rr.nextEdit = true;
+    rr.originLine = originLine;
+    m_runningRequests.insert(editor, rr);
+    m_requestEditors.insert(requestId, editor);
+
+    emit requestStarted(requestId);
+    m_engine->request(requestId, input);
+}
+
+QList<CompletionController::NextEditItem>
+CompletionController::parseNextEditItems(const QString &text, QTextDocument *doc) const
+{
+    QList<NextEditItem> out;
+    if (!doc || text.trimmed().isEmpty())
+        return out;
+    if (text.trimmed().contains(QStringLiteral("NO_EDITS")))
+        return out;
+
+    QList<QJsonObject> objects;
+    const int firstBracket = text.indexOf(QLatin1Char('['));
+    const int lastBracket = text.lastIndexOf(QLatin1Char(']'));
+    bool parsedArray = false;
+    if (firstBracket >= 0 && lastBracket > firstBracket) {
+        const QByteArray slice = text.mid(firstBracket, lastBracket - firstBracket + 1).toUtf8();
+        const QJsonDocument docJson = QJsonDocument::fromJson(slice);
+        if (docJson.isArray()) {
+            parsedArray = true;
+            const QJsonArray arr = docJson.array();
+            for (const QJsonValue &v : arr) {
+                if (v.isObject())
+                    objects.append(v.toObject());
+            }
+        }
+    }
+    if (!parsedArray) {
+        // Salvage complete flat objects if the output was cut off mid-JSON.
+        static const QRegularExpression objRe(QStringLiteral("\\{[^{}]*\\}"));
+        const int startPos = firstBracket >= 0 ? firstBracket : 0;
+        auto it = objRe.globalMatch(text.mid(startPos));
+        while (it.hasNext()) {
+            const QRegularExpressionMatch m = it.next();
+            const QJsonDocument d = QJsonDocument::fromJson(m.captured(0).toUtf8());
+            if (d.isObject())
+                objects.append(d.object());
+        }
+    }
+
+    QSet<int> seenLines;
+    for (const QJsonObject &obj : std::as_const(objects)) {
+        if (!obj.contains(QStringLiteral("new")) || !obj.contains(QStringLiteral("old")))
+            continue;
+        int line = obj.value(QStringLiteral("line")).toInt(0);
+        if (line <= 0)
+            line = obj.value(QStringLiteral("start")).toInt(0);
+        const QString oldStr = obj.value(QStringLiteral("old")).toString();
+        const QString newStr = obj.value(QStringLiteral("new")).toString();
+        if (line <= 0 || oldStr.isEmpty())
+            continue;
+
+        const QStringList oldLines = oldStr.split(QLatin1Char('\n'));
+        const QStringList newLines = newStr.isEmpty()
+                                         ? QStringList()
+                                         : newStr.split(QLatin1Char('\n'));
+        for (int i = 0; i < oldLines.size(); ++i) {
+            if (oldLines.at(i).isEmpty())
+                continue;
+            QString repl;
+            if (i < newLines.size()) {
+                repl = (i == oldLines.size() - 1 && newLines.size() > oldLines.size())
+                           ? newLines.mid(i).join(QLatin1Char('\n'))
+                           : newLines.at(i);
+            }
+            NextEditItem item;
+            item.line = line + i;
+            item.oldText = oldLines.at(i);
+            item.newText = repl;
+            if (item.oldText.trimmed() == item.newText.trimmed())
+                continue;
+            // Validate against real document text; drop hallucinated lines.
+            const int blockNum = locateNextEditBlock(doc, item);
+            if (blockNum < 0)
+                continue;
+            if (seenLines.contains(blockNum))
+                continue;
+            seenLines.insert(blockNum);
+            item.line = blockNum + 1;
+            out.append(item);
+        }
+    }
+
+    // Sort by proximity to the origin edit for Copilot-like flow is done by the
+    // caller (originLine); keep document order here so top-to-bottom reading is
+    // predictable, except put nearer items first after sorting in handleResult.
+    std::sort(out.begin(), out.end(), [](const NextEditItem &a, const NextEditItem &b) {
+        return a.line < b.line;
+    });
+    while (out.size() > 8)
+        out.removeLast();
+    return out;
+}
+
+int CompletionController::locateNextEditBlock(QTextDocument *doc, const NextEditItem &item) const
+{
+    const QTextBlock block = findMatchingLineBlock(doc, item.line, item.oldText);
+    return block.isValid() ? block.blockNumber() : -1;
+}
+
+void CompletionController::handleNextEditResult(TextEditor::TextEditorWidget *editor,
+                                               const QString &text,
+                                               bool manual,
+                                               int originLine)
+{
+    if (!editor)
+        return;
+    QList<NextEditItem> items = parseNextEditItems(text, editor->document());
+    if (!items.isEmpty() && originLine > 0) {
+        // Prefer edits closest to what the user just changed first (Copilot NES flow).
+        std::sort(items.begin(), items.end(), [originLine](const NextEditItem &a, const NextEditItem &b) {
+            return qAbs(a.line - originLine) < qAbs(b.line - originLine);
+        });
+    }
+
+    if (items.isEmpty()) {
+        if (manual) {
+            MessageManager::writeSilently(
+                Tr::tr("QodeComplete：模型认为当前文件暂无需要联动修改的位置。"
+                       "（若只是改类名/函数名想全项目重命名，先用 Ctrl+Shift+R 语义重命名，再按 Alt+J 处理后续逻辑。）"));
+        }
+        return;
+    }
+
+    NextEditSession session;
+    session.items = items;
+    session.current = 0;
+    session.originLine = originLine;
+    session.active = true;
+    m_nextEditSessions.insert(editor, session);
+    showCurrentNextEdit(editor);
+}
+
+void CompletionController::showCurrentNextEdit(TextEditor::TextEditorWidget *editor)
+{
+    if (!editor)
+        return;
+    auto it = m_nextEditSessions.find(editor);
+    if (it == m_nextEditSessions.end() || !it->active)
+        return;
+
+    while (it->current < it->items.size()) {
+        const NextEditItem &item = it->items.at(it->current);
+        const int blockNum = locateNextEditBlock(editor->document(), item);
+        if (blockNum < 0) {
+            ++it->current;
+            continue;
+        }
+
+        const QTextBlock block = editor->document()->findBlockByNumber(blockNum);
+        const int blockStart = block.position();
+        const auto pos = Text::Position::fromPositionInDocument(editor->document(), blockStart);
+        const auto endPos = Text::Position::fromPositionInDocument(editor->document(),
+                                                                   blockStart + block.text().size());
+
+        if (editor->suggestionVisible())
+            editor->clearSuggestion();
+        clearJumpMark(editor);
+
+        // Move cursor to the target line BEFORE insertSuggestion (Qt Creator binds
+        // m_suggestionBlock to cursor.block() inside insertSuggestion).
+        QTextCursor moveCursor(editor->document());
+        moveCursor.setPosition(blockStart);
+        editor->setTextCursor(moveCursor);
+        editor->ensureCursorVisible();
+
+        const QPointer<TextEditorWidget> guard(editor);
+        auto onApplied = [this, guard]() {
+            if (!guard)
+                return;
+            auto sIt = m_nextEditSessions.find(guard.data());
+            if (sIt == m_nextEditSessions.end() || !sIt->active)
+                return;
+            sIt->advancing = true;
+            ++sIt->current;
+            showCurrentNextEdit(guard.data());
+            auto again = m_nextEditSessions.find(guard.data());
+            if (again != m_nextEditSessions.end())
+                again->advancing = false;
+        };
+
+        const TextSuggestion::Data data{Text::Range{pos, endPos}, pos, item.newText};
+        editor->insertSuggestion(std::make_unique<NextEditSuggestion>(
+            data, editor, item.line, item.oldText, item.newText, onApplied));
+
+        if (editor->suggestionVisible()) {
+            const QString tip = Tr::tr("QodeComplete NES：点击或按 Tab 接受此修改并跳到下一处（Esc 取消全部）");
+            addJumpMark(editor, blockNum + 1, tip);
+        }
+
+        const QString preview = item.newText.split(QLatin1Char('\n')).value(0).trimmed().left(60);
+        MessageManager::writeSilently(
+            Tr::tr("QodeComplete 联动修改 [%1/%2] 第 %3 行 → %4   （Tab 接受并跳下一处 · Alt+J 跳过 · Esc 取消）")
+                .arg(it->current + 1)
+                .arg(it->items.size())
+                .arg(blockNum + 1)
+                .arg(preview));
+        return;
+    }
+
+    // All items processed or invalid.
+    clearNextEdit(editor);
+    MessageManager::writeSilently(Tr::tr("QodeComplete：本次联动修改已全部处理完成。"));
+}
+
+void CompletionController::skipCurrentNextEdit(TextEditor::TextEditorWidget *editor)
+{
+    if (!editor)
+        return;
+    auto it = m_nextEditSessions.find(editor);
+    if (it == m_nextEditSessions.end() || !it->active) {
+        clearNextEdit(editor);
+        return;
+    }
+    if (editor->suggestionVisible())
+        editor->clearSuggestion();
+    clearJumpMark(editor);
+    it->advancing = true;
+    ++it->current;
+    showCurrentNextEdit(editor);
+    auto again = m_nextEditSessions.find(editor);
+    if (again != m_nextEditSessions.end())
+        again->advancing = false;
+}
+
+void CompletionController::clearNextEdit(TextEditor::TextEditorWidget *editor)
+{
+    if (!editor)
+        return;
+    if (m_nextEditSessions.contains(editor)) {
+        m_nextEditSessions.remove(editor);
+        if (editor->suggestionVisible())
+            editor->clearSuggestion();
+    }
+}
+
+void CompletionController::recordEditHistory(TextEditor::TextDocument *document,
+                                            int position,
+                                            int charsRemoved,
+                                            int charsAdded)
+{
+    if (!document || position < 0)
+        return;
+    auto snapIt = m_docSnapshots.find(document);
+    if (snapIt == m_docSnapshots.end()) {
+        m_docSnapshots.insert(document, document->plainText());
+        return;
+    }
+
+    const QString oldText = snapIt.value();
+    const QString newText = document->plainText();
+    if (position > newText.size() || position + charsAdded > newText.size())
+        return;
+    const int safePos = qMin(position, int(oldText.size()));
+    const int removed = qBound(0, charsRemoved, qMax(0, int(oldText.size()) - safePos));
+
+    const QString rebuilt = oldText.left(safePos) + newText.mid(position, charsAdded)
+                            + oldText.mid(safePos + removed);
+    // Trust the local splice only when the sizes line up (guards full-document resets).
+    m_docSnapshots[document] = (rebuilt.size() == newText.size()) ? rebuilt : newText;
+
+    if (charsRemoved <= 0 && charsAdded <= 0)
+        return;
+
+    int oldStart = position - 1;
+    while (oldStart >= 0 && oldText.at(oldStart) != QLatin1Char('\n'))
+        --oldStart;
+    ++oldStart;
+    int oldEnd = oldText.indexOf(QLatin1Char('\n'), position + removed);
+    if (oldEnd < 0)
+        oldEnd = oldText.size();
+
+    int newStart = position - 1;
+    while (newStart >= 0 && newText.at(newStart) != QLatin1Char('\n'))
+        --newStart;
+    ++newStart;
+    int newEnd = newText.indexOf(QLatin1Char('\n'), position + charsAdded);
+    if (newEnd < 0)
+        newEnd = newText.size();
+
+    const QString oldLine = oldText.mid(oldStart, qMin(oldEnd - oldStart, 240));
+    const QString newLine = newText.mid(newStart, qMin(newEnd - newStart, 240));
+    if (oldLine.trimmed() == newLine.trimmed())
+        return;
+
+    const int line = int(oldText.left(safePos).count(QLatin1Char('\n'))) + 1;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<EditHistoryEntry> &list = m_editHistory[document];
+    if (!list.isEmpty()) {
+        EditHistoryEntry &last = list.last();
+        // Coalesce rapid keystrokes on the same line into ONE semantic edit so
+        // "type MainWindow then fix to MyWindow" stays a single clean diff.
+        if (now - last.timeMs < 1500 && qAbs(line - last.line) <= 1) {
+            last.newLine = newLine;
+            last.line = line;
+            last.timeMs = now;
+            return;
+        }
+    }
+    EditHistoryEntry e;
+    e.timeMs = now;
+    e.line = line;
+    e.oldLine = oldLine;
+    e.newLine = newLine;
+    list.append(e);
+    while (list.size() > 10)
+        list.removeFirst();
+}
+
+QString CompletionController::recentEditHistoryText(TextEditor::TextDocument *document) const
+{
+    const auto it = m_editHistory.constFind(document);
+    if (it == m_editHistory.constEnd() || it.value().isEmpty())
+        return {};
+
+    QString out;
+    const auto &list = it.value();
+    const int first = qMax(0, list.size() - 6);
+    for (int i = first; i < list.size(); ++i) {
+        const EditHistoryEntry &e = list.at(i);
+        out += QStringLiteral("--- edit (line %1) ---\n- %2\n+ %3\n")
+                   .arg(e.line)
+                   .arg(e.oldLine)
+                   .arg(e.newLine);
+    }
+    if (out.size() > 2200)
+        out = out.right(2200);
+    return out;
+}
+
+QString CompletionController::numberedCodeWindow(QTextDocument *doc,
+                                                int centerLine,
+                                                int otherLine) const
+{
+    const int total = doc->blockCount();
+    const int lo = qMax(1, qMin(centerLine, otherLine) - 50);
+    const int hi = qMin(total, qMax(centerLine, otherLine) + 90);
+    QString out;
+    out.reserve(16000);
+    for (int ln = lo; ln <= hi; ++ln) {
+        const QString line = doc->findBlockByNumber(ln - 1).text();
+        const QString entry = QStringLiteral("L%1: %2\n").arg(ln).arg(line);
+        if (out.size() + entry.size() > 20000) {
+            out += QStringLiteral("... (truncated)\n");
+            break;
+        }
+        out += entry;
+    }
+    return out;
 }
 
 } // namespace QodeComplete

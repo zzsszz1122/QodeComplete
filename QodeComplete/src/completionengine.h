@@ -32,6 +32,10 @@ struct CompletionInput
     bool deep = false;
     // Manual shortcut invocation (Alt+\): report empty results instead of staying silent.
     bool manual = false;
+    // Next Edit Suggestions (NES, Alt+J): predict follow-up edits at OTHER locations.
+    bool nextEdit = false;
+    int editFocusLine = 1;
+    QString recentEdits;
 };
 
 class CompletionEngine : public QObject
@@ -49,6 +53,8 @@ public:
 signals:
     void completionReady(quint64 requestId, const QString &text);
     void completionFailed(quint64 requestId, const QString &error);
+    // 401/403 invalid API key or disallowed model name: surface in status bar.
+    void configError(const QString &message);
 
 private:
     struct ActiveRequest
