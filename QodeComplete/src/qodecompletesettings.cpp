@@ -53,6 +53,7 @@ const char KEY_THINKING_MODE[] = "ThinkingMode";
 const char KEY_REASONING_EFFORT[] = "ReasoningEffort";
 const char KEY_SYSTEM_PROMPT[] = "SystemPrompt";
 const char KEY_COMMENT_JUMP[] = "CommentLineJump";
+const char KEY_MULTI_LINE_COMPLETION[] = "MultiLineCompletion";
 const char KEY_NEXT_EDIT_AUTO[] = "NextEditAuto";
 const char KEY_DEEP_FALLBACK[] = "DeepFallback";
 const char KEY_DEEP_FILES[] = "DeepContextFiles";
@@ -428,6 +429,14 @@ Settings::Settings()
     commentLineJump.setToolTip(Tr::tr(
         "光标停在只含注释的行末时，把补全写到下一行并在行号旁显示绿色对勾（点击或按 Tab 接受）。"));
 
+    multiLineCompletion.setSettingsKey(GROUP, KEY_MULTI_LINE_COMPLETION);
+    multiLineCompletion.setLabelText(Tr::tr("跨行补全（一次补多行灰字，Tab 全收）"));
+    multiLineCompletion.setDefaultValue(true);
+    multiLineCompletion.setToolTip(Tr::tr(
+        "开启后：光标在行尾、空行或闭合括号前时，AI 一次给出多行补全（灰字预览，按 Tab 一次性插入全部行）；\n"
+        "光标在一句代码正中间时自动只取首行，避免打乱后半行。\n"
+        "会自动覆盖系统提示词里“只补当前行/禁止换行/意图模糊不输出”的限制，无需手动修改提示词。"));
+
     nextEditAuto.setSettingsKey(GROUP, KEY_NEXT_EDIT_AUTO);
     nextEditAuto.setLabelText(Tr::tr("自动预测下一处联动修改（NES）"));
     nextEditAuto.setDefaultValue(false);
@@ -531,6 +540,7 @@ Settings::Settings()
                         contextLinesAfter, br,
                         timeoutSec, br,
                         commentLineJump, br,
+                        multiLineCompletion, br,
                         nextEditAuto, br,
                         fastCrossFile, br,
                         fastCrossFileChars, br,

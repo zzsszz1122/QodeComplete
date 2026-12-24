@@ -90,6 +90,28 @@ LLMSuggestion::LLMSuggestion(
     }
 }
 
+void LLMSuggestion::setGhostFormat(const QTextCharFormat &fmt)
+{
+    m_ghostFormat = fmt;
+    m_hasGhostFormat = true;
+    styleExtraBlocks();
+}
+
+void LLMSuggestion::styleExtraBlocks()
+{
+    if (!m_hasGhostFormat)
+        return;
+    QTextBlock block = replacementDocument()->firstBlock().next();
+    while (block.isValid()) {
+        QTextLayout::FormatRange range;
+        range.start = 0;
+        range.length = block.text().size();
+        range.format = m_ghostFormat;
+        block.layout()->setFormats(QList<QTextLayout::FormatRange>{range});
+        block = block.next();
+    }
+}
+
 bool LLMSuggestion::applyWord(TextEditor::TextEditorWidget *widget)
 {
     return applyPart(Word, widget);
@@ -155,8 +177,10 @@ bool LLMSuggestion::applyPart(Part part, TextEditor::TextEditorWidget *widget)
                 newEnd{newStart.line, newStart.column + int(remainingText.length())};
             const Utils::Text::Range newRange{newStart, newEnd};
             const QList<Data> newSuggestion{{newRange, newStart, remainingText}};
-            widget->insertSuggestion(
-                std::make_unique<LLMSuggestion>(newSuggestion, widget->document(), 0));
+            auto sub = std::make_unique<LLMSuggestion>(newSuggestion, widget->document(), 0);
+            if (m_hasGhostFormat)
+                sub->setGhostFormat(m_ghostFormat);
+            widget->insertSuggestion(std::move(sub));
         }
     } else {
         currentCursor.insertText(subText);
@@ -168,8 +192,10 @@ bool LLMSuggestion::applyPart(Part part, TextEditor::TextEditorWidget *widget)
                 const Utils::Text::Position newEnd{newStart.line, int(newCompletionText.length())};
                 const Utils::Text::Range newRange{newStart, newEnd};
                 const QList<Data> newSuggestion{{newRange, newEnd, newCompletionText}};
-                widget->insertSuggestion(
-                    std::make_unique<LLMSuggestion>(newSuggestion, widget->document(), 0));
+                auto sub = std::make_unique<LLMSuggestion>(newSuggestion, widget->document(), 0);
+                if (m_hasGhostFormat)
+                    sub->setGhostFormat(m_ghostFormat);
+                widget->insertSuggestion(std::move(sub));
             }
         }
     }

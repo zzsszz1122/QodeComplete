@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <QTextCharFormat>
+
 #include <texteditor/texteditor.h>
 #include <texteditor/textsuggestion.h>
 
@@ -24,5 +26,14 @@ public:
     bool apply() override;
 
     static int calculateReplaceLength(const QString &suggestion, const QString &rightText);
+
+    // Color lines 2..N of a multi-line ghost-text preview with the disabled-code grey.
+    void setGhostFormat(const QTextCharFormat &fmt);
+
+private:
+    void styleExtraBlocks();
+
+    QTextCharFormat m_ghostFormat;
+    bool m_hasGhostFormat = false;
 };
 } // namespace QodeComplete

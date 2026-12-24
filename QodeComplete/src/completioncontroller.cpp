@@ -14,8 +14,10 @@
 #include <coreplugin/editormanager/documentmodel.h>
 #include <coreplugin/editormanager/editormanager.h>
 #include <coreplugin/messagemanager.h>
+#include <texteditor/fontsettings.h>
 #include <texteditor/textdocument.h>
 #include <texteditor/texteditor.h>
+#include <texteditor/texteditorconstants.h>
 #include <texteditor/textmark.h>
 #include <texteditor/textsuggestion.h>
 
@@ -595,6 +597,7 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
         input.prefix = textBefore(editor->document(), position, s.contextLinesBefore());
         input.suffix = textAfter(editor->document(), position, s.contextLinesAfter());
     }
+    input.multiLine = s.multiLineCompletion();
 
     // Fast cross-file context (default on): exact .ui object names + paired header
     // declarations + relevant snippets. Local & cached, keeps thinking OFF.
@@ -816,12 +819,67 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
         return;
 
     const int anchorPosition = requestPosition + typedSinceRequest.size();
+
+    if (settings().multiLineCompletion()) {
+        // If the cursor is in the middle of a line with real code to its right (not just
+        // closing brackets/punctuation), only keep the first line so we never push the
+        // tail of the line into a broken position.
+        const QTextBlock curBlock = editor->document()->findBlock(anchorPosition);
+        const QString rightOfLine = curBlock.isValid()
+                                        ? curBlock.text().mid(anchorPosition - curBlock.position())
+                                        : QString();
+        const QString trimmedRight = rightOfLine.trimmed();
+        static const QRegularExpression closingOnly(QStringLiteral(R"(^[\s\)\]\};,<>]*$)"));
+        const bool safeForMultiLine = trimmedRight.isEmpty() || closingOnly.match(trimmedRight).hasMatch();
+
+        if (!safeForMultiLine) {
+            const int nl = completionText.indexOf(QLatin1Char('\n'));
+            if (nl >= 0)
+                completionText = completionText.left(nl);
+        } else {
+            // Line-by-line suffix de-duplication: if the model starts echoing the lines that
+            // already exist right after <cursor>, cut from that point so nothing is doubled.
+            const QStringList sufLines = suffix.split(QLatin1Char('\n'));
+            QStringList sufNonEmpty;
+            for (const QString &sl : sufLines) {
+                if (!sl.trimmed().isEmpty())
+                    sufNonEmpty.append(sl.trimmed());
+            }
+            if (!sufNonEmpty.isEmpty()) {
+                const QStringList genLines = completionText.split(QLatin1Char('\n'));
+                int cutLine = -1;
+                for (int i = 1; i < genLines.size(); ++i) {
+                    const QString g = genLines.at(i).trimmed();
+                    if (!g.isEmpty() && (g == sufNonEmpty.value(0)
+                                         || (sufNonEmpty.size() > 1 && g == sufNonEmpty.value(1)))) {
+                        cutLine = i;
+                        break;
+                    }
+                }
+                if (cutLine >= 0)
+                    completionText = genLines.mid(0, cutLine).join(QLatin1Char('\n'));
+            }
+        }
+        while (completionText.endsWith(QLatin1Char('\n')) || completionText.endsWith(QLatin1Char(' ')))
+            completionText.chop(1);
+        if (completionText.trimmed().isEmpty())
+            return;
+    }
+
     const Text::Position anchor
         = Text::Position::fromPositionInDocument(editor->document(), anchorPosition);
 
     const TextSuggestion::Data suggestion{Text::Range{anchor, anchor}, anchor, completionText};
-    editor->insertSuggestion(
-        std::make_unique<LLMSuggestion>(QList<TextSuggestion::Data>{suggestion}, editor->document()));
+    auto suggestionPtr = std::make_unique<LLMSuggestion>(QList<TextSuggestion::Data>{suggestion},
+                                                        editor->document());
+    LLMSuggestion *rawSuggestion = suggestionPtr.get();
+    editor->insertSuggestion(std::move(suggestionPtr));
+    if (completionText.contains(QLatin1Char('\n'))) {
+        const QTextCharFormat disabledFormat
+            = TextEditor::globalFontSettings().data().toTextCharFormat(
+                TextEditor::TextStyles{TextEditor::C_TEXT, {TextEditor::C_DISABLED_CODE}});
+        rawSuggestion->setGhostFormat(disabledFormat);
+    }
 }
 
 void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)

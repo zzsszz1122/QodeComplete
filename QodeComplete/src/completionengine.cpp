@@ -12,6 +12,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QTimer>
 
 #include <algorithm>
@@ -40,6 +41,46 @@ QString buildUserMessage(const CompletionInput &input)
     message += input.prefix + QStringLiteral("<cursor>") + input.suffix;
     message += QStringLiteral("\n<end_of_context>");
     return message;
+}
+
+QString buildMultiLineSystemPrompt(QString system)
+{
+    // Remove user-prompt rules that forbid multi-line output or forbid emitting on uncertainty.
+    static const QRegularExpression singleLineRule(
+        QStringLiteral(R"(^\s*3\.\s*Complete only the current line[^\n]*\n?)"),
+        QRegularExpression::MultilineOption);
+    system.remove(singleLineRule);
+
+    static const QRegularExpression commentSingleLineOnly(
+        QStringLiteral(R"(Never emit a separate comment line\.)"));
+    system.replace(commentSingleLineOnly,
+                   QStringLiteral("Separate short comment lines are fine when starting a new block."));
+
+    static const QRegularExpression ambiguousEmptyRule(
+        QStringLiteral(R"(^\s*12\.\s*If the intent is ambiguous[^\n]*\n?)"),
+        QRegularExpression::MultilineOption);
+    system.remove(ambiguousEmptyRule);
+
+    // Also drop generic single-line-only phrasings if a custom prompt uses different numbering.
+    static const QRegularExpression genericSingleLine(
+        QStringLiteral(R"((Complete only the current line|Never emit a newline character)[^\n]*)"),
+        QRegularExpression::CaseInsensitiveOption);
+    system.remove(genericSingleLine);
+
+    system = system.trimmed();
+    system += QStringLiteral(
+        "\nMulti-line rules (highest priority, override any earlier line-only or no-newline rule):\n"
+        "- You MAY and SHOULD emit newline characters to complete multiple lines at once, like GitHub Copilot.\n"
+        "- When the cursor is at the end of a line, on a blank line, or right after a comment, finish the "
+        "current statement if incomplete and continue writing the following lines (e.g. function body, "
+        "loop body, signal-slot connections, adjacent statements). Typically 1 to 8 lines; stop at a "
+        "natural boundary such as the closing brace of the current block.\n"
+        "- Preserve exact indentation on every new line (use spaces matching the surrounding code).\n"
+        "- NEVER repeat code that already appears AFTER <cursor>. Stop before the existing lines that "
+        "follow <cursor>.\n"
+        "- Give the most likely useful completion from context. Do NOT output nothing just because you "
+        "are slightly unsure; only output nothing when the code at <cursor> is already complete.");
+    return system;
 }
 
 const char kNextEditSystemPrompt[] =
@@ -148,8 +189,10 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // models, which always think and reject unknown parameters.
     const bool sendThinkingSwitch = !input.deep && disableThinking && !reasoning
                                     && s.canDisableThinking();
-    const QString system = input.nextEdit ? QString::fromLatin1(kNextEditSystemPrompt)
-                                          : s.systemPrompt().trimmed();
+    QString system = input.nextEdit ? QString::fromLatin1(kNextEditSystemPrompt)
+                                    : s.systemPrompt().trimmed();
+    if (input.multiLine && !input.nextEdit)
+        system = buildMultiLineSystemPrompt(system);
     const QString user = input.nextEdit ? buildNextEditUserMessage(input) : buildUserMessage(input);
 
     QJsonObject payload;
@@ -166,7 +209,7 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     if (reasoning)
         cap = std::max<qint64>(cap, 1024);
     else if (sendThinkingSwitch)
-        cap = std::max<qint64>(cap, 512);
+        cap = std::max<qint64>(cap, input.multiLine ? 768 : 512);
     if (bumpTokens)
         cap = std::max<qint64>(cap, input.deep ? 4096 : 1024);
     const int maxTokens = static_cast<int>(cap);

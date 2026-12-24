@@ -32,6 +32,8 @@ struct CompletionInput
     bool deep = false;
     // Manual shortcut invocation (Alt+\): report empty results instead of staying silent.
     bool manual = false;
+    // Multi-line inline completion: strip single-line-only prompt rules and allow newlines.
+    bool multiLine = false;
     // Next Edit Suggestions (NES, Alt+J): predict follow-up edits at OTHER locations.
     bool nextEdit = false;
     int editFocusLine = 1;
