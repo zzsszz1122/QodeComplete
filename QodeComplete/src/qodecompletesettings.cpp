@@ -87,8 +87,10 @@ QString defaultSystemPrompt()
         "connections, ONLY use identifiers that explicitly appear in the provided context or current file. "
         "Never invent or guess widget/object names (for example do not guess pubbt if the UI context lists pubbt1). "
         "If no exact name is known, write generic logic without guessing specific member names.\n"
-        "- SUFFIX RULE: The text after <cursor> is ALREADY in the file. Never repeat or complete it; stop right "
-        "before the text that follows <cursor>.");
+        "- SUFFIX RULE: The text after <cursor> is ALREADY in the file. Never repeat statements that follow "
+        "<cursor>, BUT keep braces balanced: every opening '{' you write for a new block must get its own "
+        "matching closing '}' (aligned with the '{' line) unless the next line after <cursor> already closes "
+        "that exact block at the same indentation. Never leave an 'if' or loop unclosed.");
 }
 
 QHash<QString, QString> parseExtraHeaders(const QString &json)

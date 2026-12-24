@@ -76,8 +76,12 @@ QString buildMultiLineSystemPrompt(QString system)
         "loop body, signal-slot connections, adjacent statements). Typically 1 to 8 lines; stop at a "
         "natural boundary such as the closing brace of the current block.\n"
         "- Preserve exact indentation on every new line (use spaces matching the surrounding code).\n"
-        "- NEVER repeat code that already appears AFTER <cursor>. Stop before the existing lines that "
-        "follow <cursor>.\n"
+        "- NEVER repeat full statements that already appear AFTER <cursor>. However, BRACE RULE: every "
+        "opening '{' you emit for a NEW block (if/for/while/switch/function/lambda) MUST have its own "
+        "matching closing '}' in your output, with the same indentation as its '{' line. NEVER omit a "
+        "block's closing '}' just because another '}' (belonging to the outer function) appears after "
+        "<cursor>. The ONLY exception: if the very next line after <cursor> is already a closing '}' with "
+        "the EXACT same indentation and closes THIS exact block, omit only that one line.\n"
         "- Give the most likely useful completion from context. Do NOT output nothing just because you "
         "are slightly unsure; only output nothing when the code at <cursor> is already complete.");
     return system;

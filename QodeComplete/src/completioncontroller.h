@@ -139,13 +139,11 @@ private:
     QHash<TextEditor::TextEditorWidget *, QTimer *> m_debounceTimers;
     QHash<TextEditor::TextEditorWidget *, RunningRequest> m_runningRequests;
     QHash<quint64, QPointer<TextEditor::TextEditorWidget>> m_requestEditors;
-    QHash<TextEditor::TextEditorWidget *, TextEditor::TextMark *> m_jumpMarks;
     QHash<TextEditor::TextEditorWidget *, EscalationState> m_escalation;
     QHash<TextEditor::TextDocument *, QString> m_docSnapshots;
     QHash<TextEditor::TextDocument *, QList<EditHistoryEntry>> m_editHistory;
     QHash<TextEditor::TextEditorWidget *, NextEditSession> m_nextEditSessions;
     QHash<TextEditor::TextEditorWidget *, QTimer *> m_nextEditTimers;
-    QTimer m_markWatch;
     quint64 m_lastRequestId = 0;
     int m_recentCharCount = 0;
 };

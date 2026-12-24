@@ -97,6 +97,98 @@ bool isManualOnly()
     return settings().triggerMode() != 0;
 }
 
+// Ensure every block { opened inside the completion gets its matching closing }.
+// Also removes extra echoed closing braces that close an outer scope (suffix).
+// Ignores braces inside string/char literals and line comments.
+QString balanceCompletionBraces(const QString &text, const QString &suffix)
+{
+    Q_UNUSED(suffix)
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    QStringList outLines;
+    QStringList openIndents; // indentation of each still-open '{' line
+
+    for (const QString &line : lines) {
+        // First strip string/comment content to locate real braces on this line.
+        QList<int> braceCols;
+        QList<QChar> braceKinds;
+        bool inDouble = false;
+        bool inSingle = false;
+        bool escaped = false;
+        for (int c = 0; c < line.size(); ++c) {
+            const QChar ch = line.at(c);
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if ((inDouble || inSingle) && ch == QLatin1Char('\\')) {
+                escaped = true;
+                continue;
+            }
+            if (!inSingle && ch == QLatin1Char('"')) {
+                inDouble = !inDouble;
+                continue;
+            }
+            if (!inDouble && ch == QLatin1Char('\'')) {
+                inSingle = !inSingle;
+                continue;
+            }
+            if (!inDouble && !inSingle) {
+                if (ch == QLatin1Char('/') && c + 1 < line.size()
+                    && line.at(c + 1) == QLatin1Char('/')) {
+                    break;
+                }
+                if (ch == QLatin1Char('{') || ch == QLatin1Char('}')) {
+                    braceCols.append(c);
+                    braceKinds.append(ch);
+                }
+            }
+        }
+
+        const int firstNonSpace = line.indexOf(QRegularExpression(QStringLiteral("\\S")));
+        const QString lineIndent = firstNonSpace > 0 ? line.left(firstNonSpace) : QString();
+
+        QList<int> removeCols;
+        bool lineHasExtraClose = false;
+        for (int b = 0; b < braceCols.size(); ++b) {
+            if (braceKinds.at(b) == QLatin1Char('{')) {
+                openIndents.append(lineIndent);
+            } else {
+                if (openIndents.isEmpty()) {
+                    // Closing more than we opened -> echoed outer-scope '}'.
+                    removeCols.append(braceCols.at(b));
+                    lineHasExtraClose = true;
+                } else {
+                    openIndents.removeLast();
+                }
+            }
+        }
+
+        if (removeCols.isEmpty()) {
+            outLines.append(line);
+        } else {
+            QString t = line.trimmed();
+            static const QRegularExpression braceOnlyLine(QStringLiteral(R"(^[\}\)\]\s;,]*$)"));
+            if (lineHasExtraClose && braceOnlyLine.match(t).hasMatch()) {
+                // The whole line is just echoed closing punctuation -> drop the line.
+                continue;
+            }
+            QString rebuilt = line;
+            for (int i = removeCols.size() - 1; i >= 0; --i)
+                rebuilt.remove(removeCols.at(i), 1);
+            outLines.append(rebuilt);
+        }
+    }
+
+    while (!outLines.isEmpty() && outLines.last().trimmed().isEmpty())
+        outLines.removeLast();
+
+    // Append missing closing braces (innermost first) using each block's recorded indent.
+    for (int i = openIndents.size() - 1; i >= 0; --i)
+        outLines.append(openIndents.at(i) + QLatin1String("}"));
+
+    return outLines.join(QLatin1Char('\n'));
+}
+
 QString languageForDocument(const TextDocument *document)
 {
     const QString mimeType = document->mimeType();
@@ -178,44 +270,6 @@ bool isCommentOnlyLine(const QString &leftText, const QString &language)
     }
     return false;
 }
-
-// Gutter marker shown on the comment line while a jump-line completion is pending.
-class JumpMark : public TextEditor::TextMark
-{
-public:
-    JumpMark(TextEditor::TextDocument *document,
-             int lineNumber,
-             std::function<void()> onClicked,
-             const QString &toolTip = QString())
-        : TextEditor::TextMark(document, lineNumber, category())
-        , m_onClicked(std::move(onClicked))
-    {
-        QIcon markIcon(QStringLiteral(":/qodecomplete/resources/check.svg"));
-        if (markIcon.isNull())
-            markIcon = QIcon(QStringLiteral(":/qodecomplete/check.svg"));
-        setIcon(markIcon);
-        setToolTip(toolTip.isEmpty()
-                       ? Tr::tr("QodeComplete：点击接受下一行的补全（也可按 Tab）")
-                       : toolTip);
-        setPriority(TextEditor::TextMark::NormalPriority);
-    }
-
-    bool isClickable() const override { return true; }
-    void clicked() override
-    {
-        if (m_onClicked)
-            m_onClicked();
-    }
-
-private:
-    static TextEditor::TextMarkCategory category()
-    {
-        return TextEditor::TextMarkCategory{Tr::tr("QodeComplete"),
-                                            Utils::Id("QodeComplete.JumpSuggestion")};
-    }
-
-    std::function<void()> m_onClicked;
-};
 
 // Find the best QTextBlock matching a line hint + expected verbatim text.
 QTextBlock findMatchingLineBlock(QTextDocument *doc, int lineHint, const QString &oldLine)
@@ -308,21 +362,33 @@ public:
                 replacement = origIndent + replacement;
         }
 
-        QTextCursor editCursor(m_doc);
+        // Copy all needed data to locals BEFORE mutating the document or clearing anything.
+        // Do NOT call editor->clearSuggestion() here: it destroys this TextSuggestion object
+        // while its own apply() method is still executing (use-after-free -> heap corruption).
+        const std::function<void()> cb = m_onApplied;
+        QTextDocument *docPtr = m_doc;
+        const quintptr selfAddr = reinterpret_cast<quintptr>(this);
+        QPointer<TextEditor::TextEditorWidget> editorGuard = m_editor;
+
+        QTextCursor editCursor(docPtr);
         editCursor.setPosition(startPos);
         editCursor.setPosition(endPos, QTextCursor::KeepAnchor);
         editCursor.beginEditBlock();
         editCursor.insertText(replacement);
         editCursor.endEditBlock();
 
-        if (m_editor)
-            m_editor->clearSuggestion();
-
-        // Never re-enter insertSuggestion from inside apply(): the editor action
-        // stack still references this TextSuggestion object until apply() returns.
-        if (m_onApplied) {
-            const auto cb = m_onApplied;
-            QTimer::singleShot(0, m_doc, [cb]() mutable { cb(); });
+        // Nothing below touches 'this' or any member variables: insertText/endEditBlock
+        // may synchronously cause Qt Creator to replace/clear this suggestion.
+        if (cb || editorGuard) {
+            QTimer::singleShot(0, docPtr, [cb, editorGuard, selfAddr]() mutable {
+                if (editorGuard) {
+                    TextEditor::TextSuggestion *cur = editorGuard->currentSuggestion();
+                    if (reinterpret_cast<quintptr>(cur) == selfAddr)
+                        editorGuard->clearSuggestion();
+                }
+                if (cb)
+                    cb();
+            });
         }
         return true;
     }
@@ -375,8 +441,6 @@ CompletionController::CompletionController(CompletionEngine *engine, QObject *pa
             openDocument(textDocument);
     }
 
-    m_markWatch.setInterval(300);
-    connect(&m_markWatch, &QTimer::timeout, this, &CompletionController::pruneJumpMarks);
 }
 
 CompletionController::~CompletionController()
@@ -386,8 +450,6 @@ CompletionController::~CompletionController()
     for (auto it = m_documentConnections.constBegin(); it != m_documentConnections.constEnd(); ++it)
         disconnect(it.value());
     qDeleteAll(m_debounceTimers);
-    qDeleteAll(m_jumpMarks);
-    m_jumpMarks.clear();
 }
 
 void CompletionController::openDocument(TextEditor::TextDocument *document)
@@ -795,6 +857,12 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
         for (int len = maxOverlap; len >= 1; --len) {
             // Skip whitespace-only overlap of length 1..2 unless multi-char
             const QString tail = completionText.right(len);
+            // Never strip trailing closing braces just because `suffix` also starts with '}'
+            // (that brace usually belongs to the OUTER scope). Only trim overlaps that
+            // contain real tokens beyond bare closing brackets/semicolons/whitespace.
+            static const QRegularExpression bareClosers(QStringLiteral(R"(^[\s\}\)\]\};,]*$)"));
+            if (bareClosers.match(tail).hasMatch())
+                continue;
             if (cleanSuffix.startsWith(tail)) {
                 if (len >= 2 || (len == 1 && !tail.at(0).isSpace())) {
                     overlap = len;
@@ -862,9 +930,13 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
         }
         while (completionText.endsWith(QLatin1Char('\n')) || completionText.endsWith(QLatin1Char(' ')))
             completionText.chop(1);
-        if (completionText.trimmed().isEmpty())
-            return;
     }
+
+    // Guarantee balanced { } braces even if the model omitted a closing brace or suffix
+    // trimming touched it, and drop echoed outer-scope closing braces.
+    completionText = balanceCompletionBraces(completionText, suffix);
+    if (completionText.trimmed().isEmpty())
+        return;
 
     const Text::Position anchor
         = Text::Position::fromPositionInDocument(editor->document(), anchorPosition);
@@ -892,9 +964,6 @@ void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)
               m_editorDestroyedConnections.remove(editor);
               m_escalation.remove(editor);
               m_nextEditSessions.remove(editor);
-              TextEditor::TextMark *mark = m_jumpMarks.take(editor);
-              if (mark)
-                  delete mark;
           });
     m_editorDestroyedConnections.insert(editor, connection);
 }
@@ -903,68 +972,28 @@ void CompletionController::addJumpMark(TextEditor::TextEditorWidget *editor,
                                        int lineNumber,
                                        const QString &toolTip)
 {
-    if (lineNumber < 1)
-        return;
-
-    TextDocument *document = editor->textDocument();
-    if (!document)
-        return;
-
-    const QPointer<TextEditorWidget> guard(editor);
-    auto *mark = new JumpMark(document, lineNumber, [guard]() {
-        if (!guard)
-            return;
-        if (TextSuggestion *suggestion = guard->currentSuggestion()) {
-            suggestion->apply();
-            if (guard->suggestionVisible())
-                guard->clearSuggestion();
-        }
-    }, toolTip);
-    m_jumpMarks.insert(editor, mark);
-
-    if (!m_markWatch.isActive())
-        m_markWatch.start();
+    // Disabled for stability: manually managed TextMark objects caused use-after-free
+    // and heap corruption (0xc0000374) when blocks/documents/editors were closed.
+    // Native inline grey ghost text + Tab-to-accept remains fully functional.
+    Q_UNUSED(editor)
+    Q_UNUSED(lineNumber)
+    Q_UNUSED(toolTip)
 }
 
 void CompletionController::clearJumpMark(TextEditor::TextEditorWidget *editor)
 {
-    TextEditor::TextMark *mark = m_jumpMarks.take(editor);
-    if (!mark)
-        return;
-
-    if (TextDocument *document = mark->baseTextDocument())
-        document->removeMark(mark);
-    delete mark;
-
-    if (m_jumpMarks.isEmpty())
-        m_markWatch.stop();
+    Q_UNUSED(editor)
 }
 
 void CompletionController::pruneJumpMarks()
 {
-    for (auto it = m_jumpMarks.begin(); it != m_jumpMarks.end();) {
-        TextEditor::TextEditorWidget *editor = it.key();
-        TextEditor::TextMark *mark = it.value();
-        const bool stale = !mark->baseTextDocument() || !editor->suggestionVisible();
-        if (!stale) {
+    // Only drop inactive NES sessions by key value (never dereference editor pointers).
+    for (auto it = m_nextEditSessions.begin(); it != m_nextEditSessions.end();) {
+        if (!it.value().active)
+            it = m_nextEditSessions.erase(it);
+        else
             ++it;
-            continue;
-        }
-
-        if (TextDocument *document = mark->baseTextDocument())
-            document->removeMark(mark);
-        delete mark;
-        it = m_jumpMarks.erase(it);
-
-        auto sIt = m_nextEditSessions.find(editor);
-        if (sIt != m_nextEditSessions.end() && sIt->active && !sIt->advancing) {
-            sIt->active = false;
-            m_nextEditSessions.erase(sIt);
-        }
     }
-
-    if (m_jumpMarks.isEmpty())
-        m_markWatch.stop();
 }
 
 void CompletionController::updateEscalation(TextEditor::TextEditorWidget *editor)
@@ -1324,7 +1353,7 @@ void CompletionController::showCurrentNextEdit(TextEditor::TextEditorWidget *edi
             data, editor, item.line, item.oldText, item.newText, onApplied));
 
         if (editor->suggestionVisible()) {
-            const QString tip = Tr::tr("QodeComplete NES：点击或按 Tab 接受此修改并跳到下一处（Esc 取消全部）");
+            const QString tip = Tr::tr("QodeComplete NES：按 Tab 接受此修改并跳到下一处（Alt+J 跳过，Esc 取消全部）");
             addJumpMark(editor, blockNum + 1, tip);
         }
 
