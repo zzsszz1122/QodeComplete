@@ -21,6 +21,7 @@
 #include <texteditor/textmark.h>
 #include <texteditor/textsuggestion.h>
 
+#include <QApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -95,6 +96,15 @@ bool isManualOnly()
     // SelectionAspect stores the option index; comparing translated display
     // strings silently broke auto-trigger as soon as the label changed.
     return settings().triggerMode() != 0;
+}
+
+// Qt Creator's native completion list (GenericProposalWidget) and function-hint popup are
+// Qt::Popup windows. Never show AI inline ghost text at the same time: both manipulate the
+// same QTextBlock layout/cursor, which causes re-entrant filtering, UI freeze and TextEditor.dll crashes.
+bool isNativeAssistPopupOpen()
+{
+    QWidget *popup = QApplication::activePopupWidget();
+    return popup && popup->isVisible() && (popup->windowFlags() & Qt::Popup);
 }
 
 // Ensure every block { opened inside the completion gets its matching closing }.
@@ -505,6 +515,8 @@ void CompletionController::handleDocumentChanged(TextEditor::TextDocument *docum
 
     if (!s.enabled() || isManualOnly())
         return;
+    if (isNativeAssistPopupOpen())
+        return; // user is browsing Qt Creator's own completion list; do not interfere
 
     auto *textEditor = BaseTextEditor::currentTextEditor();
     if (!textEditor || textEditor->document() != document)
@@ -826,6 +838,8 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
 
     if (requestPosition < 0 || currentPosition < requestPosition)
         return;
+    if (isNativeAssistPopupOpen())
+        return; // native completion popup appeared while request was in flight -> yield
 
     // Text typed while the request was in flight. The suggestion is shifted by it.
     QString typedSinceRequest;
@@ -958,6 +972,7 @@ void CompletionController::trackEditor(TextEditor::TextEditorWidget *editor)
 {
     if (m_editorDestroyedConnections.contains(editor))
         return;
+    editor->installEventFilter(this);
 
     const QMetaObject::Connection connection
         = connect(editor, &QObject::destroyed, this, [this, editor]() {
@@ -1081,6 +1096,21 @@ bool CompletionController::eventFilter(QObject *watched, QEvent *event)
 {
     if (event->type() == QEvent::KeyPress) {
         auto *keyEvent = static_cast<QKeyEvent *>(event);
+        const int k = keyEvent->key();
+        if (k != Qt::Key_Escape && k != Qt::Key_Control && k != Qt::Key_Shift
+            && k != Qt::Key_Alt && k != Qt::Key_Meta && k != Qt::Key_AltGr) {
+            if (auto *ed = qobject_cast<TextEditorWidget *>(watched)) {
+                const QPointer<TextEditorWidget> guard(ed);
+                QTimer::singleShot(25, ed, [guard]() {
+                    if (!guard)
+                        return;
+                    TextEditor::TextSuggestion *cur = guard->currentSuggestion();
+                    // Only yield OUR inline completion ghosts; never touch NES previews here.
+                    if (cur && dynamic_cast<LLMSuggestion *>(cur) && isNativeAssistPopupOpen())
+                        guard->clearSuggestion();
+                });
+            }
+        }
         if (keyEvent->key() == Qt::Key_Escape) {
             if (auto *editor = qobject_cast<TextEditorWidget *>(watched)) {
                 if (QTimer *timer = m_debounceTimers.value(editor); timer && timer->isActive())

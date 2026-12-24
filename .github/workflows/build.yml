@@ -105,7 +105,7 @@ jobs:
           Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
           Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.6-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.7-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -113,7 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.6-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.7-qtcreator21-win64.zip"
           $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.1.6 for Qt Creator 21 (Windows x64)" --notes "QodeComplete 1.1.6: CRITICAL crash & heap-corruption fix + brace balance fix. Fixes Qt Creator APPCRASH 0xc0000374 (heap corruption in ntdll) and 0xc0000005 (access violation in TextEditor.dll): (1) NextEditSuggestion::apply no longer calls clearSuggestion() on itself mid-method (use-after-free) - all callback state copied to locals before editing document, cleanup deferred via QTimer::singleShot comparing pointer identity safely. (2) Disabled manual TextMark gutter icons and 300ms mark-poll timer (they caused dangling TextMark pointers after removeMark/line-shift and dangling TextEditorWidget pointers after view close) - native grey inline ghost text + Tab accept is unchanged. (3) Brace balance: prompt BRACE RULE + suffix trim protection for closing braces + local brace-balance pass that adds missing closing braces at exact block indentation and removes only extra echoed outer braces."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.1.7 for Qt Creator 21 (Windows x64)" --notes "QodeComplete 1.1.7: Fix freeze/crash when Qt Creator native completion popup and AI inline ghost text appear together, plus heap corruption and brace balance fixes. (1) Native assist mutex: AI auto-requests are suppressed while any Qt::Popup (native completion list, function hint, menu) is active; AI results arriving while native popup is open are dropped; active AI LLMSuggestion ghost text yields/clears within 25ms when native popup appears. (2) Fixed NextEditSuggestion::apply use-after-free (removed self-deleting clearSuggestion inside apply; safe deferred cleanup via singleShot with pointer-identity check). (3) Removed manual TextMark gutter icons and 300ms mark polling that caused dangling-pointer heap corruption (0xc0000374) and TextEditor.dll 0xc0000005 crashes. (4) Brace completeness: prompt BRACE RULE + suffix trim protection for closing braces + local brace-balance pass."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }
