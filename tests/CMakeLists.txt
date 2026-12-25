@@ -27,3 +27,7 @@ if (MSVC)
 endif()
 
 add_test(NAME qodecomplete_core_tests COMMAND qodecomplete_core_tests)
+if (WIN32)
+    set_tests_properties(qodecomplete_core_tests PROPERTIES
+        ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>\\;$ENV{PATH}")
+endif()

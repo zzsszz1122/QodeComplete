@@ -41,6 +41,7 @@ jobs:
           $buildOut = cmake --build "$env:RUNNER_TEMP\core-tests-build" --parallel 4 2>&1
           $buildOut | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) { throw "Core tests build failed" }
+          $env:Path = "$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64\bin;$env:Path"
           $testOut = ctest --test-dir "$env:RUNNER_TEMP\core-tests-build" --output-on-failure -V 2>&1
           $testOut | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) { throw "Core unit tests failed" }
