@@ -46,15 +46,15 @@ QString buildUserMessage(const CompletionInput &input)
         message += QStringLiteral("Language: %1\nTarget file: %2\n\n").arg(input.language, input.filePath);
         message += QStringLiteral("VERIFIED PROJECT CONTEXT (real project ground truth; line-numbered excerpts below are the ONLY lines you may edit):\n%1\n\n")
                        .arg(input.extraContext);
-        message += QStringLiteral("EDIT TASK INSTRUCTION://n%1//n//n").arg(input.editInstruction);
+        message += QStringLiteral("EDIT TASK INSTRUCTION:\n%1\n\n").arg(input.editInstruction);
         if (input.selectionStartLine > 0) {
-            message += QStringLiteral("User selected lines %1-%2 of target file://n%3//n//n")
+            message += QStringLiteral("User selected lines %1-%2 of target file:\n%3\n\n")
                            .arg(input.selectionStartLine)
                            .arg(input.selectionEndLine)
                            .arg(input.selectedText);
         }
         if (!input.userClarification.isEmpty())
-            message += QStringLiteral("User clarification / confirmed context from previous round://n%1//n//n").arg(input.userClarification);
+            message += QStringLiteral("User clarification / confirmed context from previous round:\n%1\n\n").arg(input.userClarification);
         message += QStringLiteral("Return ONLY one JSON object: status=\"ok\" with operations (insert/delete/replace) OR status=\"need_context\" with missing and question. Never invent file paths, lines or symbols.");
         return message;
     }

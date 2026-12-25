@@ -935,4 +935,90 @@ QString recommendedInlineSystemPrompt()
         "7. If you need an unverified cross-file symbol, an unknown widget name, or an ambiguous .ui binding, do NOT guess: output ONLY {\"status\":\"need_context\",\"missing\":[\"what is missing\"],\"question\":\"what to confirm\"}.");
 }
 
+QString bridgeMidLineCompletion(const QString &completion,
+                                const QString &lineBeforeCursor,
+                                const QString &lineAfterCursor)
+{
+    QString s = completion;
+    s.replace(QLatin1String("\r\n"), QStringLiteral("\n"));
+    const int nl = s.indexOf(QLatin1Char('\n'));
+    if (nl >= 0)
+        s = s.left(nl); // cursor has real code to its right: never push multi-line into that tail
+    while (s.endsWith(QLatin1Char(' ')) || s.endsWith(QLatin1Char('\t')))
+        s.chop(1);
+
+    // 1. Strip long prefix echo (model repeated what is already before the cursor).
+    const int maxLead = std::min({int(s.size()), int(lineBeforeCursor.size()), 80});
+    for (int len = maxLead; len >= 2; --len) {
+        if (s.left(len) == lineBeforeCursor.right(len)) {
+            s = s.mid(len);
+            break;
+        }
+    }
+    if (!s.isEmpty() && !lineBeforeCursor.isEmpty()) {
+        const QChar ch = lineBeforeCursor.at(lineBeforeCursor.size() - 1);
+        if ((ch == QLatin1Char('<') || ch == QLatin1Char('(')) && s.at(0) == ch
+            && s.size() >= 2 && (s.at(1).isLetter() || s.at(1) == QLatin1Char('_'))) {
+            s = s.mid(1);
+        }
+        if (!lineBeforeCursor.at(lineBeforeCursor.size() - 1).isSpace()) {
+            while (!s.isEmpty() && (s.at(0) == QLatin1Char(' ') || s.at(0) == QLatin1Char('\t')))
+                s = s.mid(1);
+        }
+    }
+
+    if (lineAfterCursor.trimmed().isEmpty())
+        return s;
+
+    // 2. Cut model output at the point where it starts re-typing existing right-of-cursor text.
+    const QString rightTrimmed = lineAfterCursor.trimmed();
+    QStringList anchors;
+    for (int pos = 0; pos < rightTrimmed.size(); ++pos) {
+        const bool atStart = (pos == 0);
+        const bool atIdent = rightTrimmed.at(pos).isLetter() || rightTrimmed.at(pos) == QLatin1Char('_');
+        const bool prevNotIdent = pos == 0 || !(rightTrimmed.at(pos - 1).isLetterOrNumber()
+                                               || rightTrimmed.at(pos - 1) == QLatin1Char('_'));
+        if (atStart || (atIdent && prevNotIdent)) {
+            const QString cand = rightTrimmed.mid(pos).trimmed();
+            if (cand.size() >= 8 && !anchors.contains(cand))
+                anchors.append(cand);
+        }
+    }
+    std::sort(anchors.begin(), anchors.end(), [](const QString &a, const QString &b) {
+        return a.size() > b.size();
+    });
+    for (const QString &anchor : anchors) {
+        const int idx = s.indexOf(anchor);
+        if (idx >= 0) {
+            s = s.left(idx);
+            break;
+        }
+    }
+
+    // 3. Remove trailing characters of the remaining bridge that duplicate the start of lineAfterCursor.
+    while (!s.isEmpty() && (s.endsWith(QLatin1Char(' ')) || s.endsWith(QLatin1Char('\t'))))
+        s.chop(1);
+    const QString rightLead = lineAfterCursor.trimmed();
+    const int maxTail = std::min({int(s.size()), int(rightLead.size()), 80});
+    for (int len = maxTail; len >= 1; --len) {
+        const QString tail = s.right(len);
+        if (!rightLead.startsWith(tail))
+            continue;
+        bool hasIdent = false;
+        for (const QChar &c : tail) {
+            if (c.isLetterOrNumber() || c == QLatin1Char('_')) {
+                hasIdent = true;
+                break;
+            }
+        }
+        if (len >= 2 || !hasIdent) {
+            s.chop(len);
+            while (!s.isEmpty() && (s.endsWith(QLatin1Char(' ')) || s.endsWith(QLatin1Char('\t'))))
+                s.chop(1);
+            break;
+        }
+    }
+    return s;
+}
+
 } // namespace QodeComplete

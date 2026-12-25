@@ -1050,6 +1050,26 @@ void CompletionController::applyCompletion(TextEditor::TextEditorWidget *editor,
             completionText.chop(1);
     }
 
+    // Mid-line bridge guard (always active, independent of multiLineCompletion):
+    // never insert a block that duplicates code already present to the right of the cursor.
+    {
+        const QTextBlock curBlock = editor->document()->findBlock(anchorPosition);
+        const QString rightOfLine = curBlock.isValid()
+                                        ? curBlock.text().mid(anchorPosition - curBlock.position())
+                                        : QString();
+        if (!rightOfLine.trimmed().isEmpty()) {
+            completionText = bridgeMidLineCompletion(completionText,
+                                                     lineBeforeCursor + typedSinceRequest,
+                                                     rightOfLine);
+        } else if (!settings().multiLineCompletion()) {
+            const int nl = completionText.indexOf(QLatin1Char('\n'));
+            if (nl >= 0)
+                completionText = completionText.left(nl);
+            while (completionText.endsWith(QLatin1Char('\n')) || completionText.endsWith(QLatin1Char(' ')))
+                completionText.chop(1);
+        }
+    }
+
     // Guarantee balanced { } braces even if the model omitted a closing brace or suffix
     // trimming touched it, and drop echoed outer-scope closing braces.
     completionText = balanceCompletionBraces(completionText, suffix);

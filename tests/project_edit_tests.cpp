@@ -245,6 +245,7 @@ class ProjectEditTests : public QObject
 private slots:
     void uiSymbolsExportsAndReferences();
     void fileUrlPathsResolveToIndexKeys();
+    void midLineBridgeDeduplicatesSurroundings();
     void unsavedBufferOverridesDisk();
     void ambiguousUiNeverGuesses();
     void insertReplaceDeleteAndExpectedSafety();
@@ -275,6 +276,37 @@ void ProjectEditTests::fileUrlPathsResolveToIndexKeys()
     QVERIFY(!bundle.text.isEmpty());
     QVERIFY(bundle.text.contains(QStringLiteral("CONFIRMED ui_file")));
     QVERIFY(bundle.attachedFiles.contains(ProjectIndex::pathKey(fx.mainCpp)));
+}
+
+void ProjectEditTests::midLineBridgeDeduplicatesSurroundings()
+{
+    // Exact reproduction of the QList<<QSerialPortInfo> port=... duplication screenshot:
+    // existing line is "    QList<" + "<cursor>" + ">port=info.availablePorts();"
+    // model returned "<QSerialPortInfo> port=info.availablePorts();".
+    const QString left = QStringLiteral("    QList<");
+    const QString right = QStringLiteral(">port=info.availablePorts();");
+    const QString bridge = bridgeMidLineCompletion(
+        QStringLiteral("<QSerialPortInfo> port=info.availablePorts();"), left, right);
+    QCOMPARE(left + bridge + right, QStringLiteral("    QList<QSerialPortInfo>port=info.availablePorts();"));
+
+    // Model re-emits whole right side without space after '>'; bridge must still cut cleanly.
+    const QString b2 = bridgeMidLineCompletion(
+        QStringLiteral("<QSerialPortInfo>port=info.availablePorts();"), left, right);
+    QCOMPARE(left + b2 + right, QStringLiteral("    QList<QSerialPortInfo>port=info.availablePorts();"));
+
+    // Clean short model answer that only fills the gap is left untouched.
+    const QString b3 = bridgeMidLineCompletion(QStringLiteral("QSerialPortInfo"), left, right);
+    QCOMPARE(b3, QStringLiteral("QSerialPortInfo"));
+
+    // Model repeats an exact suffix ending: nothing new is inserted instead of doubling.
+    const QString b4 = bridgeMidLineCompletion(QStringLiteral("->text()"),
+                                               QStringLiteral("ui->portle"), QStringLiteral("->text()"));
+    QCOMPARE(b4, QString());
+
+    // Multi-line output attempted mid-line is cut to the single gap line.
+    const QString b5 = bridgeMidLineCompletion(
+        QStringLiteral("<QSerialPortInfo>\nui->portle->setText(\"x\");"), left, right);
+    QCOMPARE(left + b5 + right, QStringLiteral("    QList<QSerialPortInfo>port=info.availablePorts();"));
 }
 
 void ProjectEditTests::uiSymbolsExportsAndReferences()

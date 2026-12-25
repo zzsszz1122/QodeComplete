@@ -53,6 +53,13 @@ struct ModelReply
 
 ModelReply parseModelReply(const QString &raw, bool allowRawInline);
 
+// Deterministic cleanup for cursor-in-middle-of-statement completions:
+// removes echoed prefix brackets/text and cuts off any re-typed copy of the
+// code that already sits after the cursor, keeping only the missing middle piece.
+QString bridgeMidLineCompletion(const QString &completion,
+                                const QString &lineBeforeCursor,
+                                const QString &lineAfterCursor);
+
 struct ValidationInput
 {
     const ProjectIndex *index = nullptr;
