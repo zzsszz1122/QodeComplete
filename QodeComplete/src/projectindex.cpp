@@ -235,12 +235,18 @@ QSet<QString> UiFileInfo::componentNames() const
 
 QString ProjectIndex::normalisedAbsolutePath(const QString &path)
 {
-    return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QString local = path.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)
+                              ? QUrl(path).toLocalFile()
+                              : path;
+    return QDir::cleanPath(QFileInfo(local).absoluteFilePath());
 }
 
 QString ProjectIndex::pathKey(const QString &path)
 {
-    const QString clean = QDir::cleanPath(path);
+    const QString local = path.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)
+                              ? QUrl(path).toLocalFile()
+                              : path;
+    const QString clean = QDir::cleanPath(local);
 #ifdef Q_OS_WIN
     return clean.toLower();
 #else
@@ -257,7 +263,10 @@ const IndexedFile *ProjectIndex::fileForPath(const QString &path) const
 {
     if (path.isEmpty())
         return nullptr;
-    const QString abs = QDir::isAbsolutePath(path) ? path : QDir(m_rootPath).filePath(path);
+    const QString local = path.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)
+                              ? QUrl(path).toLocalFile()
+                              : path;
+    const QString abs = QDir::isAbsolutePath(local) ? local : QDir(m_rootPath).filePath(local);
     const auto it = m_indexByKey.constFind(pathKey(normalisedAbsolutePath(abs)));
     if (it != m_indexByKey.constEnd())
         return &m_files.at(it.value());

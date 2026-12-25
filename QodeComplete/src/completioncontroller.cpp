@@ -719,7 +719,7 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
     }
 
     CompletionInput input;
-    input.filePath = textDocument->filePath().toUrlishString();
+    input.filePath = textDocument->filePath().toFSPathString();
     input.language = language;
     input.manual = manual;
 
@@ -1272,7 +1272,7 @@ void CompletionController::requestNextEditInternal(TextEditor::TextEditorWidget 
 
     const int cursorLine = editor->textCursor().blockNumber() + 1;
     CompletionInput input;
-    input.filePath = textDocument->filePath().toUrlishString();
+    input.filePath = textDocument->filePath().toFSPathString();
     input.language = languageForDocument(textDocument);
     input.manual = manual;
     input.nextEdit = true;

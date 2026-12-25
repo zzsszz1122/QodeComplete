@@ -437,11 +437,11 @@ Settings::Settings()
 
     multiLineCompletion.setSettingsKey(GROUP, KEY_MULTI_LINE_COMPLETION);
     multiLineCompletion.setLabelText(Tr::tr("跨行补全（一次补多行灰字，Tab 全收）"));
-    multiLineCompletion.setDefaultValue(true);
+    multiLineCompletion.setDefaultValue(false);
     multiLineCompletion.setToolTip(Tr::tr(
-        "开启后：光标在行尾、空行或闭合括号前时，AI 一次给出多行补全（灰字预览，按 Tab 一次性插入全部行）；\n"
-        "光标在一句代码正中间时自动只取首行，避免打乱后半行。\n"
-        "会自动覆盖系统提示词里“只补当前行/禁止换行/意图模糊不输出”的限制，无需手动修改提示词。"));
+        "默认关闭：严格遵守系统提示词中的“只补当前行”规则，避免一次输出一大段未经验证的代码。\n"
+        "开启后：允许一次给出 1~3 行补全，但仍保留“不确定/缺上下文宁可不输出或返回 need_context”的安全规则，"
+        "且所有 ui-> 组件名仍须通过项目 .ui XML 校验，幻觉代码一律拦截。"));
 
     nextEditAuto.setSettingsKey(GROUP, KEY_NEXT_EDIT_AUTO);
     nextEditAuto.setLabelText(Tr::tr("自动预测下一处联动修改（NES）"));
@@ -507,7 +507,7 @@ Settings::Settings()
     resetPrompt.m_tooltip = Tr::tr("把上方普通行内补全提示词恢复为插件推荐版本（点击设置页“确定”保存后生效，不会自动改写 INI）");
     resetPrompt.m_icon = QApplication::style()->standardIcon(QStyle::SP_BrowserReload);
     connect(&resetPrompt, &ButtonAspect::clicked, this, [this] {
-        systemPrompt.setVolatileValue(defaultSystemPrompt());
+        systemPrompt.setVolatileValue(recommendedInlineSystemPrompt());
     });
 
     aboutText.setText(Tr::tr("QodeComplete 是基于 QodeAssist（作者 Petr Mironychev，https://github.com/Palm1r/QodeAssist）"

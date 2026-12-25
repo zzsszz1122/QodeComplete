@@ -124,22 +124,22 @@ jobs:
           Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
           Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.2.0-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.2.1-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QodeComplete-1.2.0-qtcreator21-win64
-          path: ${{ runner.temp }}\QodeComplete-1.2.0-qtcreator21-win64.zip
+          name: QodeComplete-1.2.1-qtcreator21-win64
+          path: ${{ runner.temp }}\QodeComplete-1.2.1-qtcreator21-win64.zip
           if-no-files-found: error
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.2.0-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.2.1-qtcreator21-win64.zip"
           $tag = "v1.2.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.2.0 for Qt Creator 21 (Windows x64)" --notes "QodeComplete 1.2.0: Merged on top of 1.1.7 (keeps multi-line completion, Alt+J Next Edit Suggestions, native completion popup mutex and crash fixes). Adds verified cross-file index (exact .ui XML widget/layout/action names, CMake/.pro targets and link libraries, exported classes, slots/members, file:line references, unsaved buffers), strict anti-hallucination checks for ui-> / local quoted includes / &ProjectClass::member, Alt+E cross-file insert/delete/replace with exact expected text and shown-range enforcement, dangling reference detection listing file:line locations, need_context confirmation loop (max 2 retries, only user-typed .ui becomes explicit binding, passive typing never modals), diff preview and atomic editor-buffer application with one undo group per file (never auto-saves). Core unit tests run in CI before building the plugin."
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.2.1 for Qt Creator 21 (Windows x64)" --notes "QodeComplete 1.2.1: Respects user custom single-line prompt and MaxOutputTokens (multiLineCompletion default OFF; never strips output-nothing-on-ambiguity safety rule; no 768 token floor for single-line inline); isolates prompt example widget names from ground truth; normalizes file:// URLs in ProjectIndex; retains verified cross-file index, strict ui->/include/member checks, Alt+E insert/delete/replace with diff preview, and 1.1.7 NES/HTTP fixes. Prior base: 1.2.0 merged on top of 1.1.7 (keeps multi-line completion, Alt+J Next Edit Suggestions, native completion popup mutex and crash fixes). Adds verified cross-file index (exact .ui XML widget/layout/action names, CMake/.pro targets and link libraries, exported classes, slots/members, file:line references, unsaved buffers), strict anti-hallucination checks for ui-> / local quoted includes / &ProjectClass::member, Alt+E cross-file insert/delete/replace with exact expected text and shown-range enforcement, dangling reference detection listing file:line locations, need_context confirmation loop (max 2 retries, only user-typed .ui becomes explicit binding, passive typing never modals), diff preview and atomic editor-buffer application with one undo group per file (never auto-saves). Core unit tests run in CI before building the plugin."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }

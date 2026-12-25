@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 using namespace QodeComplete;
@@ -243,6 +244,7 @@ class ProjectEditTests : public QObject
 
 private slots:
     void uiSymbolsExportsAndReferences();
+    void fileUrlPathsResolveToIndexKeys();
     void unsavedBufferOverridesDisk();
     void ambiguousUiNeverGuesses();
     void insertReplaceDeleteAndExpectedSafety();
@@ -250,6 +252,30 @@ private slots:
     void crossFileReferenceConsistency();
     void modelReplyParsingNeverLeaksBrokenJson();
 };
+
+void ProjectEditTests::fileUrlPathsResolveToIndexKeys()
+{
+    Fixture fx;
+    QVERIFY(fx.build());
+
+    ProjectIndex index;
+    QVERIFY(index.build(fx.mainCpp, {}, {}));
+
+    const QString cppUrl = QUrl::fromLocalFile(fx.mainCpp).toString();
+    QVERIFY(cppUrl.startsWith(QStringLiteral("file:")));
+    QVERIFY(index.fileForPath(cppUrl) != nullptr);
+    QVERIFY(ProjectIndex::pathKey(cppUrl) == ProjectIndex::pathKey(fx.mainCpp));
+
+    const UiFileInfo *ui = index.uiForFile(cppUrl);
+    QVERIFY(ui != nullptr);
+    QVERIFY(ui->componentNames().contains(QStringLiteral("portle")));
+    QVERIFY(!ui->componentNames().contains(QStringLiteral("retnumle")));
+
+    const ContextBundle bundle = index.buildContext(cppUrl, 2, QString(), false, 0, 0, 14000, 8, 4000);
+    QVERIFY(!bundle.text.isEmpty());
+    QVERIFY(bundle.text.contains(QStringLiteral("CONFIRMED ui_file")));
+    QVERIFY(bundle.attachedFiles.contains(ProjectIndex::pathKey(fx.mainCpp)));
+}
 
 void ProjectEditTests::uiSymbolsExportsAndReferences()
 {
