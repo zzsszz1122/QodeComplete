@@ -118,6 +118,29 @@ private:
     QString recentEditHistoryText(TextEditor::TextDocument *document) const;
     QString numberedCodeWindow(QTextDocument *doc, int centerLine, int otherLine) const;
 
+    struct RunningRequest
+    {
+        quint64 id = 0;
+        int position = 0;
+        bool jump = false;
+        int anchor = -1;
+        int markLine = -1;
+        QString suffix;
+        bool manual = false;
+        bool nextEdit = false;
+        int originLine = 1;
+        bool structuredEdit = false;
+        QString instruction;
+        QString clarification;
+        QStringList buildHints;
+        QStringList priorityHints;
+        QHash<QString, int> focusLines;
+        int retryCount = 0;
+        std::shared_ptr<ProjectIndex> index;
+        QSet<QString> allowedFiles; // ProjectIndex::pathKey
+        QHash<QString, QVector<QPair<int, int>>> shownRanges;
+    };
+
     void launchStructuredEdit(TextEditor::TextEditorWidget *editor,
                               bool structuredEdit,
                               const QString &instruction,
@@ -150,29 +173,6 @@ private:
                                                   int minTtlMs = 5000);
     QHash<QString, QString> openBufferTexts() const;
     QHash<QString, QString> freshContentsForIndex(const std::shared_ptr<ProjectIndex> &index) const;
-
-    struct RunningRequest
-    {
-        quint64 id = 0;
-        int position = 0;
-        bool jump = false;
-        int anchor = -1;
-        int markLine = -1;
-        QString suffix;
-        bool manual = false;
-        bool nextEdit = false;
-        int originLine = 1;
-        bool structuredEdit = false;
-        QString instruction;
-        QString clarification;
-        QStringList buildHints;
-        QStringList priorityHints;
-        QHash<QString, int> focusLines;
-        int retryCount = 0;
-        std::shared_ptr<ProjectIndex> index;
-        QSet<QString> allowedFiles; // ProjectIndex::pathKey
-        QHash<QString, QVector<QPair<int, int>>> shownRanges;
-    };
 
     // Counts completions that did not change the number of lines in the document.
     struct EscalationState
