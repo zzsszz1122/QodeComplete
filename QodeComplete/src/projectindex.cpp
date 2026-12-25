@@ -348,8 +348,7 @@ bool ProjectIndex::build(const QString &startFilePath,
         const bool hasGit = QFileInfo::exists(dirPath + QStringLiteral("/.git"));
         if (hasManifest || hasGit) {
             // Never treat a whole drive root as the project root unless it is a git repo.
-            const bool isDriveRoot = probe.parent() == dirPath
-                                     || QDir::cleanPath(dirPath) == QDir::rootPath().absolutePath();
+            const bool isDriveRoot = probe.isRoot();
             if (!isDriveRoot || hasGit)
                 chosenRoot = dirPath;
         }
@@ -872,9 +871,9 @@ bool ProjectIndex::build(const QString &startFilePath,
                     continue;
                 if (sectionRe.match(line).hasMatch()) {
                     const QString sec = sectionRe.match(line).captured(1);
-                    const bool slots = line.contains(QLatin1String("slots"));
+                    const bool isSlotsSection = line.contains(QLatin1String("slots"));
                     inPublic = (sec == QLatin1String("public"));
-                    if (slots)
+                    if (isSlotsSection)
                         accessKind = QStringLiteral("slot");
                     else
                         accessKind = QStringLiteral("method");

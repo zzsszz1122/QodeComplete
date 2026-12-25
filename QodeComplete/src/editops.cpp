@@ -760,7 +760,7 @@ ValidationResult validateEditOperations(const QVector<EditOperation> &operations
             QStringLiteral("\\bui\\s*->\\s*") + esc + QStringLiteral("(?![A-Za-z0-9_])"));
         danglingRefs += findRemainingReferences(
             input.index->files(), projected,
-            QStringLiteral("<(?:sender|receiver)>" + esc + QStringLiteral("</(?:sender|receiver)>")));
+            QStringLiteral("<(?:sender|receiver)>") + esc + QStringLiteral("</(?:sender|receiver)>"));
     }
     danglingRefs.removeDuplicates();
     if (!danglingRefs.isEmpty()) {
