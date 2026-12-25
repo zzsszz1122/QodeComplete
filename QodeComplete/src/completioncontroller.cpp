@@ -13,6 +13,7 @@
 
 #include <coreplugin/editormanager/documentmodel.h>
 #include <coreplugin/editormanager/editormanager.h>
+#include <coreplugin/icore.h>
 #include <coreplugin/messagemanager.h>
 #include <texteditor/fontsettings.h>
 #include <texteditor/textdocument.h>
@@ -22,6 +23,16 @@
 #include <texteditor/textsuggestion.h>
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontDatabase>
+#include <QInputDialog>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -319,6 +330,51 @@ QTextBlock findMatchingLineBlock(QTextDocument *doc, int lineHint, const QString
     return searchRange(0, doc->blockCount() - 1, false);
 }
 
+QString normaliseLineBreaks(QString text)
+{
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(QChar(0x2029), QLatin1Char('\n'));
+    return text;
+}
+
+void appendUnique(QStringList *list, const QString &item)
+{
+    const QString trimmed = item.trimmed();
+    if (!trimmed.isEmpty() && !list->contains(trimmed))
+        list->append(trimmed);
+}
+
+void extractFileAndLineHints(const QString &text,
+                             QStringList *nonUiFiles,
+                             QStringList *uiFiles,
+                             QHash<QString, int> *focusLines)
+{
+    static const QRegularExpression fileRe(
+        QStringLiteral("((?:[A-Za-z0-9_.-]+[\\\\/])*[A-Za-z0-9_.-]+\\."
+                       "(?:cpp|cc|cxx|c|h|hpp|hh|hxx|qml|cmake|pro|qrc|ui))"));
+    QRegularExpressionMatchIterator it = fileRe.globalMatch(text);
+    while (it.hasNext()) {
+        const QString rel = it.next().captured(1);
+        if (rel.endsWith(QLatin1String(".ui"), Qt::CaseInsensitive)) {
+            if (uiFiles)
+                appendUnique(uiFiles, rel);
+        } else if (nonUiFiles) {
+            appendUnique(nonUiFiles, rel);
+        }
+    }
+
+    if (focusLines) {
+        static const QRegularExpression locRe(
+            QStringLiteral("((?:[A-Za-z0-9_.-]+[\\\\/])*[A-Za-z0-9_.-]+\\."
+                           "(?:cpp|cc|cxx|c|h|hpp|hh|ui|qml))\\s*[:#]\\s*(\\d+)"));
+        QRegularExpressionMatchIterator lit = locRe.globalMatch(text);
+        while (lit.hasNext()) {
+            const QRegularExpressionMatch m = lit.next();
+            focusLines->insert(m.captured(1), m.captured(2).toInt());
+        }
+    }
+}
+
 // Native-QtCreator inline suggestion subclass that replaces ONE whole line
 // (and optionally expands it into multiple lines). Reuses Qt Creator's native
 // ghost-text painting, Tab-to-apply action and gutter marker.
@@ -464,6 +520,7 @@ CompletionController::~CompletionController()
 
 void CompletionController::openDocument(TextEditor::TextDocument *document)
 {
+    m_indexDirty = true;
     if (m_documentConnections.contains(document))
         return;
 
@@ -489,6 +546,7 @@ void CompletionController::openDocument(TextEditor::TextDocument *document)
 
 void CompletionController::closeDocument(TextEditor::TextDocument *document)
 {
+    m_indexDirty = true;
     const auto it = m_documentConnections.find(document);
     if (it == m_documentConnections.end())
         return;
@@ -506,6 +564,7 @@ void CompletionController::handleDocumentChanged(TextEditor::TextDocument *docum
                                                  int charsRemoved,
                                                  int charsAdded)
 {
+    m_indexDirty = true;
     const Settings &s = settings();
 
     // Always track user edits (including deletions and in-place replacements)
@@ -621,8 +680,14 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
         return;
 
     MultiTextCursor cursor = editor->multiTextCursor();
-    if (cursor.hasMultipleCursors() || cursor.hasSelection())
+    if (cursor.hasMultipleCursors())
         return;
+    if (cursor.hasSelection()) {
+        // Alt+\ with selected code opens the structured edit dialog instead of overwriting blindly.
+        if (manual)
+            requestEdit(editor);
+        return;
+    }
 
     // A stale ghost suggestion from the previous request must not block a new one.
     if (editor->suggestionVisible())
@@ -673,17 +738,40 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
     }
     input.multiLine = s.multiLineCompletion();
 
-    // Fast cross-file context (default on): exact .ui object names + paired header
-    // declarations + relevant snippets. Local & cached, keeps thinking OFF.
-    if (s.fastCrossFile()) {
-        input.extraContext = ContextProvider::collect(textDocument,
-                                                      input.prefix,
-                                                      s.fastCrossFileChars());
+    const EscalationState &state = m_escalation[editor];
+    RunningRequest rr;
+    rr.position = position;
+    rr.jump = jump;
+    rr.anchor = anchor;
+    rr.markLine = markLine;
+    rr.suffix = input.suffix;
+    rr.manual = manual;
+
+    if (s.crossFileContext()) {
+        // Verified cross-file index: exact .ui XML components, exports, members and line-numbered excerpts.
+        std::shared_ptr<ProjectIndex> idx = projectIndexFor(editor, {}, manual, 8000);
+        const int cursorLine = editor->document()->findBlock(position).blockNumber() + 1;
+        const QString focusText = editor->document()->findBlock(position).text();
+        ContextBundle bundle = idx->buildContext(input.filePath,
+                                                 cursorLine,
+                                                 focusText,
+                                                 false,
+                                                 0,
+                                                 0,
+                                                 input.deep ? 22000 : 14000,
+                                                 qMax<int>(s.deepContextFiles(), 8),
+                                                 qMax<int>(s.deepContextChars(), 4000));
+        input.extraContext = bundle.text;
+        rr.index = idx;
+        rr.allowedFiles = bundle.attachedFiles;
+        rr.shownRanges = bundle.shownRanges;
+    } else if (s.fastCrossFile()) {
+        // Lightweight fallback context when verified cross-file toggle is off.
+        input.extraContext = ContextProvider::collect(textDocument, input.prefix, s.fastCrossFileChars());
     }
 
     // Optional slow deep fallback (opt-in, default off): only when explicitly enabled
     // and previous completions did not change line count.
-    const EscalationState &state = m_escalation[editor];
     if (s.deepFallback() && state.unchanged >= 2) {
         input.deep = true;
         if (input.extraContext.isEmpty())
@@ -691,7 +779,8 @@ void CompletionController::requestCompletions(TextEditor::TextEditorWidget *edit
     }
 
     const quint64 requestId = ++m_lastRequestId;
-    m_runningRequests.insert(editor, RunningRequest{requestId, position, jump, anchor, markLine, input.suffix, manual});
+    rr.id = requestId;
+    m_runningRequests.insert(editor, rr);
     m_requestEditors.insert(requestId, editor);
 
     emit requestStarted(requestId);
@@ -724,10 +813,16 @@ void CompletionController::handleCompletionReady(quint64 requestId, const QStrin
     m_runningRequests.erase(runningIt);
 
     emit requestFinished(requestId);
+    if (running.structuredEdit) {
+        processStructuredReply(editor, running, text);
+        return;
+    }
     if (running.nextEdit) {
         handleNextEditResult(editor, text, running.manual, running.originLine);
         return;
     }
+    if (handleInlineReply(editor, running, text))
+        return; // consumed as need_context / strict-symbol rejection
     applyCompletion(editor, text, running.position, running.jump, running.anchor, running.markLine, running.suffix);
     updateEscalation(editor);
 }
@@ -740,10 +835,12 @@ void CompletionController::handleCompletionFailed(quint64 requestId, const QStri
 
     bool manual = false;
     bool nextEdit = false;
+    bool structuredEdit = false;
     for (auto it = m_runningRequests.constBegin(); it != m_runningRequests.constEnd(); ++it) {
         if (it.value().id == requestId) {
             manual = it.value().manual;
             nextEdit = it.value().nextEdit;
+            structuredEdit = it.value().structuredEdit;
             break;
         }
     }
@@ -751,6 +848,13 @@ void CompletionController::handleCompletionFailed(quint64 requestId, const QStri
     m_requestEditors.erase(editorIt);
     dropRunningRequestById(requestId);
     emit requestFinished(requestId);
+
+    if (structuredEdit) {
+        QMessageBox::warning(ICore::dialogParent(),
+                             Tr::tr("QodeComplete：编辑请求失败（未修改任何文件）"),
+                             error.isEmpty() ? Tr::tr("模型未返回有效编辑结果，请重试。") : error);
+        return;
+    }
 
     // Automatic background failures (empty answer, transient errors after silent
     // retries) never disrupt the editor. Only write non-disrupting lines to the
@@ -1546,6 +1650,683 @@ QString CompletionController::numberedCodeWindow(QTextDocument *doc,
         out += entry;
     }
     return out;
+}
+
+
+// ---------------------------------------------------------------------------
+// Verified cross-file index & structured insert / delete / replace (Alt+E)
+// ---------------------------------------------------------------------------
+
+void CompletionController::requestEdit(TextEditor::TextEditorWidget *editor)
+{
+    const Settings &s = settings();
+    if (!s.enabled() || !editor)
+        return;
+    if (editor->isReadOnly()) {
+        MessageManager::writeDisrupting(Tr::tr("QodeComplete：当前编辑器为只读，无法写入修改。"));
+        return;
+    }
+
+    const QTextCursor cursor = editor->textCursor();
+    QString defaultInstruction;
+    QString scopeNote;
+    if (cursor.hasSelection()) {
+        const int startBlock = editor->document()->findBlock(cursor.selectionStart()).blockNumber() + 1;
+        const int endBlock = editor->document()->findBlock(qMax(cursor.selectionStart(), cursor.selectionEnd() - 1))
+                                 .blockNumber() + 1;
+        scopeNote = Tr::tr("当前已选第 %1-%2 行（也可要求联动修改其他相关文件）。\n").arg(startBlock).arg(endBlock);
+        defaultInstruction = Tr::tr("根据上下文修改/替换选区代码，使其与现有组件、命名和依赖一致");
+    } else {
+        scopeNote = Tr::tr("未选择文本，目标为光标附近代码（也可要求跨文件修改）。\n");
+        defaultInstruction = Tr::tr("根据上下文补全或修正光标附近的代码");
+    }
+
+    bool ok = false;
+    const QString instruction = QInputDialog::getMultiLineText(
+        ICore::dialogParent(),
+        Tr::tr("QodeComplete AI 编辑（插入 / 删除 / 替换）"),
+        scopeNote + Tr::tr("描述要做的修改，例如：\n"
+                           "  删除：删掉多余的 connect 或注释掉的调试代码\n"
+                           "  替换：把 ui->port 改成真实的端口输入框名；把 onOld 重命名为 onNew 并同步所有引用\n"
+                           "  插入：在构造函数补上对真实成员变量的初始化\n"
+                           "若缺少跨文件信息，插件会列出缺失项并请你确认，不会输出猜测代码。"),
+        defaultInstruction,
+        &ok);
+    if (!ok)
+        return;
+
+    launchStructuredEdit(editor,
+                         true,
+                         instruction.trimmed().isEmpty() ? defaultInstruction : instruction.trimmed(),
+                         QString(),
+                         QStringList(),
+                         QStringList(),
+                         {},
+                         0,
+                         true);
+}
+
+std::shared_ptr<ProjectIndex> CompletionController::projectIndexFor(TextEditor::TextEditorWidget *editor,
+                                                                    const QStringList &buildHints,
+                                                                    bool forceRebuild,
+                                                                    int minTtlMs)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const bool hintsChanged = m_indexBuildHints != buildHints;
+    const bool ageStale = (now - m_indexBuiltAtMs) > minTtlMs;
+    const bool dirtyExpired = m_indexDirty && (now - m_indexBuiltAtMs > 2000);
+
+    if (!m_index || forceRebuild || hintsChanged || ageStale || dirtyExpired) {
+        auto fresh = std::make_shared<ProjectIndex>();
+        ProjectIndex::BuildOptions opts;
+        opts.maxFiles = 600;
+        fresh->build(editor->textDocument()->filePath().toFSPathString(), openBufferTexts(), buildHints, opts);
+        m_index = fresh;
+        m_indexBuildHints = buildHints;
+        m_indexBuiltAtMs = now;
+        m_indexDirty = false;
+    }
+    return m_index;
+}
+
+QHash<QString, QString> CompletionController::openBufferTexts() const
+{
+    QHash<QString, QString> buffers;
+    for (IDocument *doc : DocumentModel::openedDocuments()) {
+        if (auto *td = qobject_cast<TextDocument *>(doc)) {
+            const QString path = td->filePath().toFSPathString();
+            if (!path.isEmpty())
+                buffers.insert(ProjectIndex::normalisedAbsolutePath(path), td->plainText());
+        }
+    }
+    return buffers;
+}
+
+QHash<QString, QString> CompletionController::freshContentsForIndex(
+    const std::shared_ptr<ProjectIndex> &index) const
+{
+    QHash<QString, QString> result;
+    if (!index)
+        return result;
+    QHash<QString, QString> openByKey;
+    const QHash<QString, QString> buffers = openBufferTexts();
+    for (auto it = buffers.constBegin(); it != buffers.constEnd(); ++it)
+        openByKey.insert(ProjectIndex::pathKey(it.key()), it.value());
+
+    for (const IndexedFile &f : index->files()) {
+        const QString key = ProjectIndex::pathKey(f.absolutePath);
+        QString text = openByKey.value(key, f.content);
+        text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        result.insert(key, text);
+    }
+    return result;
+}
+
+void CompletionController::launchStructuredEdit(TextEditor::TextEditorWidget *editor,
+                                                bool structuredEdit,
+                                                const QString &instruction,
+                                                const QString &clarification,
+                                                const QStringList &buildHints,
+                                                const QStringList &priorityHints,
+                                                const QHash<QString, int> &focusLines,
+                                                int retryCount,
+                                                bool manualTrigger)
+{
+    if (!editor || editor->isReadOnly() || !settings().enabled())
+        return;
+
+    if (QTimer *timer = m_debounceTimers.value(editor); timer && timer->isActive())
+        timer->stop();
+    cancelRunningRequest(editor);
+    clearNextEdit(editor);
+    if (editor->suggestionVisible())
+        editor->clearSuggestion();
+    trackEditor(editor);
+
+    const QTextCursor cursor = editor->textCursor();
+    const int position = cursor.position();
+    QTextDocument *document = editor->document();
+    TextDocument *textDocument = editor->textDocument();
+    const QString filePath = textDocument->filePath().toFSPathString();
+
+    CompletionInput input;
+    input.filePath = filePath;
+    input.language = languageForDocument(textDocument);
+    input.manual = true;
+    input.structuredEdit = structuredEdit;
+    input.editInstruction = instruction;
+    input.userClarification = clarification;
+    input.multiLine = settings().multiLineCompletion();
+
+    if (structuredEdit) {
+        input.prefix = textBefore(document, position, settings().contextLinesBefore());
+        input.suffix = textAfter(document, position, settings().contextLinesAfter());
+        input.selectionStartLine = cursor.hasSelection()
+                                       ? document->findBlock(cursor.selectionStart()).blockNumber() + 1
+                                       : 0;
+        input.selectionEndLine = cursor.hasSelection()
+                                     ? document->findBlock(qMax(cursor.selectionStart(), cursor.selectionEnd() - 1))
+                                                   .blockNumber() + 1
+                                     : 0;
+        input.selectedText = cursor.hasSelection()
+                                 ? normaliseLineBreaks(cursor.selectedText())
+                                 : QString();
+    }
+
+    std::shared_ptr<ProjectIndex> index = projectIndexFor(editor, buildHints, true);
+
+    const int cursorLine = document->findBlock(position).blockNumber() + 1;
+    const QString focusText = document->findBlock(position).text() + QLatin1Char('\n')
+                              + (structuredEdit ? input.selectedText : instruction);
+
+    QStringList resolvedPriorityHints;
+    for (const QString &h : priorityHints) {
+        if (const IndexedFile *f = index->fileForPath(h))
+            appendUnique(&resolvedPriorityHints, f->absolutePath);
+    }
+
+    const int maxFiles = qMax<int>(settings().deepContextFiles(), structuredEdit ? 14 : 10);
+    const int maxCharsPerFile = qMax<int>(settings().deepContextChars(), structuredEdit ? 6000 : 4500);
+    ContextBundle bundle = index->buildContext(filePath,
+                                               cursorLine,
+                                               focusText,
+                                               structuredEdit,
+                                               input.selectionStartLine,
+                                               input.selectionEndLine,
+                                               structuredEdit ? 60000 : 24000,
+                                               maxFiles,
+                                               maxCharsPerFile,
+                                               resolvedPriorityHints,
+                                               focusLines);
+
+    input.extraContext = bundle.text;
+
+    const quint64 requestId = ++m_lastRequestId;
+    RunningRequest rr;
+    rr.id = requestId;
+    rr.position = position;
+    rr.suffix = input.suffix;
+    rr.manual = manualTrigger;
+    rr.structuredEdit = structuredEdit;
+    rr.instruction = instruction;
+    rr.clarification = clarification;
+    rr.buildHints = buildHints;
+    rr.priorityHints = resolvedPriorityHints;
+    rr.focusLines = focusLines;
+    rr.retryCount = retryCount;
+    rr.index = index;
+    rr.allowedFiles = bundle.attachedFiles;
+    rr.shownRanges = bundle.shownRanges;
+
+    m_runningRequests.insert(editor, rr);
+    m_requestEditors.insert(requestId, editor);
+
+    emit requestStarted(requestId);
+    m_engine->request(requestId, input);
+}
+
+bool CompletionController::validateInlineSnippet(const QString &filePath,
+                                                 const QString &snippet,
+                                                 QStringList *problems) const
+{
+    if (!m_index || snippet.trimmed().isEmpty())
+        return true;
+    bool ok = true;
+
+    static const QRegularExpression uiRefRe(QStringLiteral("\\bui\\s*->\\s*([A-Za-z_]\\w*)"));
+    QSet<QString> usedUi;
+    QRegularExpressionMatchIterator uit = uiRefRe.globalMatch(snippet);
+    while (uit.hasNext())
+        usedUi.insert(uit.next().captured(1));
+
+    if (!usedUi.isEmpty()) {
+        const UiFileInfo *ui = m_index->uiForFile(filePath);
+        if (ui) {
+            const QSet<QString> valid = ui->componentNames();
+            QStringList bad;
+            for (const QString &n : usedUi) {
+                if (!valid.contains(n))
+                    bad.append(QStringLiteral("ui->") + n);
+            }
+            if (!bad.isEmpty()) {
+                QStringList allowed;
+                for (const UiComponent &c : ui->components)
+                    allowed.append(c.name + QLatin1Char(':') + c.className);
+                problems->append(QStringLiteral("模型生成了 %1 中不存在的组件：%2。真实组件为：%3")
+                                     .arg(ui->relativePath, bad.join(QStringLiteral(", ")),
+                                          allowed.join(QStringLiteral(", "))));
+                ok = false;
+            }
+        } else {
+            const QStringList candidates = m_index->uiCandidatesForFile(filePath);
+            problems->append(QStringLiteral("模型生成了 ui-> 引用，但当前文件未唯一绑定 .ui 文件（候选：%1），无法核实组件是否存在。")
+                                 .arg(candidates.isEmpty() ? QStringLiteral("无") : candidates.join(QStringLiteral(", "))));
+            ok = false;
+        }
+    }
+
+    const QStringList missingHeaders = m_index->unresolvedLocalIncludes(filePath, snippet);
+    if (!missingHeaders.isEmpty()) {
+        problems->append(QStringLiteral("模型生成了项目中不存在的本地头文件引用：%1")
+                             .arg(missingHeaders.join(QStringLiteral(", "))));
+        ok = false;
+    }
+
+    static const QRegularExpression memberPtrRe(
+        QStringLiteral("&\\s*([A-Za-z_]\\w*)\\s*::\\s*([A-Za-z_]\\w*)"));
+    QRegularExpressionMatchIterator mit = memberPtrRe.globalMatch(snippet);
+    while (mit.hasNext()) {
+        const QRegularExpressionMatch m = mit.next();
+        const QString cls = m.captured(1);
+        const QString member = m.captured(2);
+        if (!m_index->isKnownProjectClass(cls))
+            continue;
+        if (!m_index->isKnownClassMember(cls, member)) {
+            problems->append(QStringLiteral("模型在 connect/成员指针中引用了不存在的 &%1::%2；该类现有成员示例：%3")
+                                 .arg(cls, member,
+                                      m_index->classMemberSignatures(cls, 12).join(QStringLiteral(" | "))));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool CompletionController::handleInlineReply(TextEditor::TextEditorWidget *editor,
+                                             const RunningRequest &running,
+                                             const QString &text)
+{
+    const ModelReply reply = parseModelReply(text, true);
+    if (reply.kind == ModelReplyKind::NeedContext) {
+        handleNeedContext(editor,
+                          running,
+                          reply.missing,
+                          reply.question,
+                          Tr::tr("行内光标附近代码：\n%1").arg(editor->document()->findBlock(running.position).text()),
+                          true);
+        return true;
+    }
+    if (reply.kind == ModelReplyKind::Invalid) {
+        // Never insert broken JSON fragments into C++ code.
+        const QString msg = Tr::tr("QodeComplete：模型返回了残缺或非法的结构化内容，已阻止插入（未修改代码）：%1").arg(reply.error);
+        if (running.manual)
+            QMessageBox::warning(ICore::dialogParent(), Tr::tr("QodeComplete：未插入残缺内容"), msg);
+        else
+            MessageManager::writeSilently(msg);
+        return true;
+    }
+
+    if (settings().strictSymbolValidation() && running.index) {
+        const QString filePath = editor->textDocument()->filePath().toFSPathString();
+        QStringList problems;
+        if (!validateInlineSnippet(filePath, reply.rawText, &problems)) {
+            handleNeedContext(editor,
+                              running,
+                              problems,
+                              Tr::tr("补全代码包含未核实的组件/成员引用，已拒绝插入（不会显示猜测幽灵文本）。"),
+                              Tr::tr("原光标行代码：\n%1").arg(editor->document()->findBlock(running.position).text()),
+                              true);
+            return true;
+        }
+    }
+    return false;
+}
+
+void CompletionController::processStructuredReply(TextEditor::TextEditorWidget *editor,
+                                                  const RunningRequest &running,
+                                                  const QString &text)
+{
+    const ModelReply reply = parseModelReply(text, false);
+    if (reply.kind == ModelReplyKind::Invalid) {
+        QMessageBox::warning(ICore::dialogParent(),
+                             Tr::tr("QodeComplete：未写入任何代码"),
+                             Tr::tr("编辑模型输出未通过格式检查（已整批放弃，未改动任何文件）：\n%1\n\n建议：点确定后按 Alt+E 重试，或换用非纯推理模型。")
+                                 .arg(reply.error));
+        return;
+    }
+
+    if (reply.kind == ModelReplyKind::NeedContext) {
+        handleNeedContext(editor, running, reply.missing, reply.question, running.instruction, false);
+        return;
+    }
+
+    if (reply.kind == ModelReplyKind::RawInline || reply.operations.isEmpty()) {
+        QMessageBox::warning(ICore::dialogParent(),
+                             Tr::tr("QodeComplete：未写入任何代码"),
+                             Tr::tr("模型没有返回可执行的 insert/delete/replace 操作，已拒绝写入。"));
+        return;
+    }
+
+    // Auto mode is never allowed to rewrite files silently.
+    if (!running.manual) {
+        MessageManager::writeDisrupting(
+            Tr::tr("QodeComplete：模型给出了多文件修改建议，已阻止自动改写。请用 Alt+E 手动确认后应用。"));
+        return;
+    }
+
+    ValidationInput vi;
+    vi.index = running.index.get();
+    vi.currentFilePath = editor->textDocument()->filePath().toFSPathString();
+    vi.allowedFiles = running.allowedFiles;
+    vi.shownRanges = running.shownRanges;
+    vi.freshContents = freshContentsForIndex(running.index);
+    const QString currentKey = ProjectIndex::pathKey(vi.currentFilePath);
+    if (!vi.freshContents.contains(currentKey))
+        vi.freshContents.insert(currentKey, normaliseLineBreaks(editor->document()->toPlainText()));
+    vi.strictSymbols = settings().strictSymbolValidation();
+
+    const ValidationResult vr = validateEditOperations(reply.operations, vi);
+    if (!vr.ok) {
+        if (vr.needContext) {
+            RunningRequest ctxRunning = running;
+            for (const EditOperation &op : reply.operations) {
+                QString err;
+                const QString abs = running.index
+                                        ? running.index->resolveProjectFile(op.fileRef, vi.currentFilePath, &err)
+                                        : QString();
+                if (!abs.isEmpty()) {
+                    appendUnique(&ctxRunning.priorityHints, abs);
+                    ctxRunning.focusLines.insert(abs, qMax(1, op.line));
+                }
+            }
+            handleNeedContext(editor, ctxRunning, vr.missing, vr.question, running.instruction, false);
+        } else {
+            QMessageBox::warning(ICore::dialogParent(),
+                                 Tr::tr("QodeComplete：安全拦截（未修改任何文件）"),
+                                 Tr::tr("安全校验未通过，已整批拒绝：\n\n%1").arg(vr.error));
+        }
+        return;
+    }
+
+    confirmAndApplyPlan(vr, vi.freshContents);
+}
+
+void CompletionController::handleNeedContext(TextEditor::TextEditorWidget *editor,
+                                             const RunningRequest &running,
+                                             const QStringList &missing,
+                                             const QString &question,
+                                             const QString &extraInstructionContext,
+                                             bool offerStructuredFallback)
+{
+    const QString summaryForStatus = QStringLiteral("QodeComplete：缺少跨文件上下文或引用未核实，未写入猜测代码。")
+                                     + (missing.isEmpty() ? question
+                                                          : missing.mid(0, 2).join(QStringLiteral("；")))
+                                     + Tr::tr("（详情见 General Messages；按 Alt+E 可交互确认并修改）");
+    if (!running.manual && !running.structuredEdit) {
+        MessageManager::writeSilently(summaryForStatus + QStringLiteral("\n") + missing.join(QLatin1Char('\n')));
+        return;
+    }
+
+    if (running.retryCount >= 2) {
+        QMessageBox::warning(
+            ICore::dialogParent(),
+            Tr::tr("QodeComplete：上下文仍不足，已放弃"),
+            Tr::tr("连续确认重试后仍缺少可靠信息，已拒绝输出任何猜测代码。未修改任何文件。\n\n缺失项：\n- %1\n\n"
+                   "建议：在 Qt Creator 中打开相关源文件/.ui 后重试（已打开文件会优先作为上下文），或明确输入文件相对路径。")
+                .arg(missing.join(QStringLiteral("\n- "))));
+        return;
+    }
+
+    QDialog dialog(ICore::dialogParent());
+    dialog.setWindowTitle(Tr::tr("QodeComplete：缺少必要上下文，需要你确认"));
+    dialog.resize(820, 640);
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *questionLabel = new QLabel(question.isEmpty()
+                                         ? Tr::tr("模型或本地校验判断信息不足，未生成代码。请确认以下缺失信息：")
+                                         : question);
+    questionLabel->setWordWrap(true);
+    layout->addWidget(questionLabel);
+
+    auto *missingView = new QPlainTextEdit(&dialog);
+    missingView->setReadOnly(true);
+    missingView->setMaximumHeight(200);
+    missingView->setPlainText(missing.isEmpty()
+                                  ? Tr::tr("（模型未列出具体缺失项，请补充相关文件路径或符号名称）")
+                                  : missing.join(QStringLiteral("\n\n")));
+    layout->addWidget(missingView);
+
+    auto *hintLabel = new QLabel(
+        Tr::tr("补充/确认信息（例如：.ui 文件是 forms/mainwindow.ui；端口框真实名称是 portLineEdit；"
+               "或补充 src/net/tcpclient.cpp）。留空点确认则会自动附带上方提到的非 .ui 相关源文件重试；"
+               "注意：.ui 文件只有在下方由你明确输入路径后才会被指定为对应表单，避免绑错界面。"));
+    hintLabel->setWordWrap(true);
+    layout->addWidget(hintLabel);
+
+    auto *inputEdit = new QPlainTextEdit(&dialog);
+    inputEdit->setPlaceholderText(Tr::tr("输入你的确认或补充（可选）……"));
+    inputEdit->setMaximumHeight(110);
+    layout->addWidget(inputEdit);
+
+    QCheckBox *structuredBox = nullptr;
+    if (offerStructuredFallback && !running.structuredEdit) {
+        structuredBox = new QCheckBox(
+            Tr::tr("改用跨文件编辑模式重试（可同时修改 .h/.cpp/.ui，返回 diff 预览后再决定是否应用）"), &dialog);
+        layout->addWidget(structuredBox);
+    }
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    QPushButton *okButton = buttons->addButton(Tr::tr("确认并重新请求"), QDialogButtonBox::AcceptRole);
+    QPushButton *cancelButton = buttons->addButton(Tr::tr("取消（不写代码）"), QDialogButtonBox::RejectRole);
+    Q_UNUSED(okButton)
+    Q_UNUSED(cancelButton)
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const QString userText = inputEdit->toPlainText().trimmed();
+    const bool forceStructured = structuredBox && structuredBox->isChecked();
+
+    QStringList buildHints = running.buildHints;
+    QStringList priorityHints = running.priorityHints;
+    QHash<QString, int> focusLines = running.focusLines;
+
+    QStringList modelNonUi;
+    QHash<QString, int> modelFocus;
+    const QString modelText = missing.join(QLatin1Char('\n')) + QLatin1Char('\n') + question;
+    extractFileAndLineHints(modelText, &modelNonUi, nullptr, &modelFocus);
+    for (const QString &f : modelNonUi) {
+        appendUnique(&buildHints, f);
+        appendUnique(&priorityHints, f);
+    }
+    for (auto it = modelFocus.constBegin(); it != modelFocus.constEnd(); ++it)
+        focusLines.insert(it.key(), it.value());
+
+    // Only user-typed .ui paths become explicit .ui hints (+200 binding bonus).
+    if (!userText.isEmpty()) {
+        QStringList userNonUi;
+        QStringList userUi;
+        QHash<QString, int> userFocus;
+        extractFileAndLineHints(userText, &userNonUi, &userUi, &userFocus);
+        for (const QString &f : userNonUi) {
+            appendUnique(&buildHints, f);
+            appendUnique(&priorityHints, f);
+        }
+        for (const QString &f : userUi) {
+            appendUnique(&buildHints, f);
+            appendUnique(&priorityHints, f);
+        }
+        for (auto it = userFocus.constBegin(); it != userFocus.constEnd(); ++it)
+            focusLines.insert(it.key(), it.value());
+    }
+
+    QString clarification = running.clarification;
+    clarification += QStringLiteral("\n\n[Confirmation round %1] Question: %2\nUser answer: %3")
+                         .arg(running.retryCount + 1)
+                         .arg(question.left(400), userText.isEmpty()
+                                                      ? QStringLiteral("(user confirmed automatic context attachment)")
+                                                      : userText.left(2000));
+    if (clarification.size() > 8000)
+        clarification = clarification.right(8000);
+
+    const bool nextStructured = running.structuredEdit || forceStructured;
+    QString nextInstruction = running.instruction;
+    if (forceStructured && !running.structuredEdit) {
+        nextInstruction = QStringLiteral(
+                              "用户原行内补全因符号/跨文件不确定被拦截。请使用结构化 insert/delete/replace 完成正确修改"
+                              "（必要时同步修改头文件声明、源文件实现、.ui 或所有引用位置），只允许使用已验证上下文中的组件与路径。\n"
+                              "原目标上下文：%1\n用户确认信息：%2")
+                              .arg(extraInstructionContext.left(1200), userText);
+    } else if (nextStructured && nextInstruction.isEmpty()) {
+        nextInstruction = extraInstructionContext;
+    }
+
+    launchStructuredEdit(editor,
+                         nextStructured,
+                         nextInstruction,
+                         clarification,
+                         buildHints,
+                         priorityHints,
+                         focusLines,
+                         running.retryCount + 1,
+                         running.manual || nextStructured);
+}
+
+bool CompletionController::confirmAndApplyPlan(const ValidationResult &plan,
+                                               const QHash<QString, QString> &validatedContents)
+{
+    if (!plan.ok || plan.edits.isEmpty())
+        return false;
+
+    QDialog dialog(ICore::dialogParent());
+    dialog.setWindowTitle(Tr::tr("QodeComplete：确认插入/删除/替换修改"));
+    dialog.resize(920, 680);
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *summary = new QLabel(Tr::tr("以下为经过真实文件与引用一致性校验的修改预览。只有点击确认后才会写入编辑器缓冲区（不自动保存，可 Ctrl+Z 撤销）。"));
+    summary->setWordWrap(true);
+    layout->addWidget(summary);
+
+    auto *preview = new QPlainTextEdit(&dialog);
+    preview->setReadOnly(true);
+    preview->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    preview->setPlainText(plan.previewText);
+    layout->addWidget(preview, 1);
+
+    auto *buttons = new QDialogButtonBox(&dialog);
+    QPushButton *applyBtn = buttons->addButton(Tr::tr("确认应用（不自动保存）"), QDialogButtonBox::AcceptRole);
+    buttons->addButton(Tr::tr("取消"), QDialogButtonBox::RejectRole);
+    applyBtn->setDefault(true);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dialog.exec() != QDialog::Accepted)
+        return false;
+
+    QStringList fileKeys;
+    QHash<QString, QVector<PlannedEdit>> editsByKey;
+    QHash<QString, QString> absByKey;
+    for (const PlannedEdit &pe : plan.edits) {
+        const QString key = ProjectIndex::pathKey(pe.fileAbs);
+        if (!editsByKey.contains(key)) {
+            fileKeys.append(key);
+            absByKey.insert(key, pe.fileAbs);
+        }
+        editsByKey[key].append(pe);
+    }
+
+    // Step 1: open every target in Qt Creator's editor manager BEFORE touching anything.
+    QHash<QString, TextDocument *> docsByKey;
+    for (const QString &key : fileKeys) {
+        const FilePath fp = FilePath::fromString(absByKey.value(key));
+        EditorManager::openEditor(fp,
+                                  {},
+                                  EditorManager::DoNotMakeVisible | EditorManager::IgnoreNavigationHistory);
+        TextDocument *td = TextDocument::textDocumentForFilePath(fp);
+        if (!td || !td->document()) {
+            QMessageBox::warning(ICore::dialogParent(),
+                                 Tr::tr("QodeComplete：无法打开目标文件"),
+                                 Tr::tr("无法在内置编辑器中打开 %1。为保证原子性，本次所有文件均未修改。")
+                                     .arg(absByKey.value(key)));
+            return false;
+        }
+        docsByKey.insert(key, td);
+    }
+
+    // Step 2: verify no concurrent user edits happened while diff dialog was open,
+    // verify exact QTextCursor selection, and clear visible suggestions safely first.
+    for (const QString &key : fileKeys) {
+        TextDocument *td = docsByKey.value(key);
+        const QString nowText = normaliseLineBreaks(td->plainText());
+        if (nowText != normaliseLineBreaks(validatedContents.value(key))) {
+            QMessageBox::warning(ICore::dialogParent(),
+                                 Tr::tr("QodeComplete：文件已变化，已取消写入"),
+                                 Tr::tr("确认期间文件 %1 的内容又被修改。为避免错位覆盖，所有文件均未改动。"
+                                        "请重新发起编辑请求。")
+                                     .arg(absByKey.value(key)));
+            return false;
+        }
+        QTextDocument *doc = td->document();
+        for (const PlannedEdit &pe : editsByKey.value(key)) {
+            QTextCursor checkCursor(doc);
+            checkCursor.setPosition(pe.startOffset);
+            checkCursor.setPosition(pe.endOffset, QTextCursor::KeepAnchor);
+            const QString selected = normaliseLineBreaks(checkCursor.selectedText());
+            if (selected != normaliseLineBreaks(pe.removedText)) {
+                QMessageBox::warning(
+                    ICore::dialogParent(),
+                    Tr::tr("QodeComplete：范围核对失败"),
+                    Tr::tr("文件 %1 的目标区间原文核对不一致，已取消全部写入（未改动任何文件）。")
+                        .arg(absByKey.value(key)));
+                return false;
+            }
+        }
+    }
+
+    // Clear any visible inline/NES suggestion BEFORE applying text edits (never from inside apply()).
+    for (const QString &key : fileKeys) {
+        for (BaseTextEditor *be : BaseTextEditor::textEditorsForDocument(docsByKey.value(key))) {
+            if (TextEditorWidget *w = be->editorWidget()) {
+                if (w->suggestionVisible())
+                    w->clearSuggestion();
+                clearNextEdit(w);
+            }
+        }
+    }
+
+    // Step 3: apply bottom-to-top inside one undo group per document (buffers only, never save to disk).
+    for (const QString &key : fileKeys) {
+        QTextDocument *doc = docsByKey.value(key)->document();
+        QVector<PlannedEdit> ordered = editsByKey.value(key);
+        std::sort(ordered.begin(), ordered.end(), [](const PlannedEdit &a, const PlannedEdit &b) {
+            return a.startOffset > b.startOffset;
+        });
+        QTextCursor groupCursor(doc);
+        groupCursor.beginEditBlock();
+        for (const PlannedEdit &pe : ordered) {
+            QTextCursor c(doc);
+            c.setPosition(pe.startOffset);
+            c.setPosition(pe.endOffset, QTextCursor::KeepAnchor);
+            c.insertText(pe.insertedText);
+        }
+        groupCursor.endEditBlock();
+    }
+
+    m_indexDirty = true;
+    const QString firstAbs = absByKey.value(fileKeys.first());
+    EditorManager::openEditor(FilePath::fromString(firstAbs));
+    if (TextDocument *firstTd = TextDocument::textDocumentForFilePath(FilePath::fromString(firstAbs))) {
+        const QList<BaseTextEditor *> editors = BaseTextEditor::textEditorsForDocument(firstTd);
+        for (BaseTextEditor *be : editors) {
+            if (TextEditorWidget *w = be->editorWidget()) {
+                QTextCursor tc(w->document());
+                const int docMax = qMax(0, w->document()->characterCount() - 1);
+                const int pos = qBound(0, editsByKey.value(fileKeys.first()).first().startOffset, docMax);
+                tc.setPosition(pos);
+                w->setTextCursor(tc);
+                w->setFocus();
+                break;
+            }
+        }
+    }
+
+    MessageManager::writeDisrupting(
+        Tr::tr("QodeComplete：已应用 %1 项跨文件编辑（写入编辑器缓冲区，未自动保存；Ctrl+Z 可撤销）")
+            .arg(plan.edits.size()));
+    return true;
 }
 
 } // namespace QodeComplete

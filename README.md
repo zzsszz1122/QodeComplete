@@ -7,8 +7,8 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 | 项 | 值 |
 |---|---|
 | 适用环境 | Windows x64 + 官方 MSVC 版 Qt Creator **21.0.0** |
-| 当前版本 | **1.0.9** |
-| 下载 | [Releases](../../releases) → `QodeComplete-1.1.7-qtcreator21-win64.zip` |
+| 当前版本 | **1.2.0** |
+| 下载 | [Releases](../../releases) → `QodeComplete-1.2.0-qtcreator21-win64.zip` |
 | 许可 | GPL-3.0-or-later（含 GPLv3 §7(b) 附加署名条款） |
 
 > 插件与 Qt Creator 版本、编译工具链绑定，不能装进 MinGW 版或其他 Qt Creator 版本。
@@ -24,15 +24,22 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 - 可自定义系统提示词、上下文行数、最大输出 Token、Temperature、超时、附加请求头
 - 设置页内置"测试连接"按钮
 - 1.0.6 起可关闭思考型模型的思考过程，补全延迟从数秒降到约 1 秒
-- 1.0.7 起支持**注释行跳行补全**：光标在只含注释的行末时，补全写到下一行，行号旁出现绿色对勾，点击或按 `Tab` 接受
+- 支持**注释行跳行补全**：光标在只含注释的行末时，补全写到下一行（1.1.7 起为避免 TextMark 悬空指针导致的堆损坏，行号旁绿色对勾图标已禁用，幽灵文本和 `Tab` 接受照常工作）
 - 1.0.8 起支持**深度回退**：连续两次补全后代码行数没有变化时，下一次请求附带同目录相关文件并允许模型思考，响应约 10 秒
+- 1.1.x 起支持**跨行补全**（一次补多行灰字，Tab 全收）、**NES 下一处联动修改**（`Alt+J` 发起/跳过，预览处 `Tab` 接受并自动跳到下一处，`Esc` 取消）、原生补全弹窗互斥防崩溃、HTTP/1.1 流式静默重试
 - 1.0.9 起支持 **Magpie 接入**：Magpie 的 Agents 页面可直接给 QodeComplete 选模型（插件 `magpie-agent-qodecomplete`）；QodeComplete 读取 `~/.config/qodecomplete/magpie.json` 覆盖 Base URL / API Key / 模型，见 [docs/Magpie接入.md](docs/Magpie接入.md)
 
 ## 快速开始
 
-1. 下载 `QodeComplete-1.1.7-qtcreator21-win64.zip`
+1. 下载 `QodeComplete-1.2.0-qtcreator21-win64.zip`
 2. Qt Creator → **帮助 → 关于插件（About Plugins）→ Install Plugin…** → 选择该 zip → 重启
 3. **编辑 → Preferences（选项）→ QodeComplete**，填 Base URL、API Key、模型名，**思考模式选"强制关闭"**
+
+- 1.2.0 起新增**真实项目索引 + 严格防幻觉 + `Alt+E` 结构化编辑**：
+  - 每次请求默认附带从真实项目解析的 `.ui` XML 组件名（widget/layout/action）、CMake/.pro 目标与链接库、导出类（`Q_DECL_EXPORT` / `*_EXPORT`）、槽/信号/成员、QRC/qmldir 导出和 `文件:行号` 引用位置（读取未保存缓冲区）。
+  - 严格拦截编造的 `ui->` 组件、不存在的本地引号 `#include` 和 `&项目类::不存在成员`；`.ui` 绑定多候选并列时不瞎猜。
+  - 按 **`Alt+E`**（或选中代码后按 `Alt+\`；也可走工具菜单）执行跨文件 **insert / delete / replace**：删除/替换必须核对精确 `expected` 原文，只能改模型本次真正看到的行区间；模拟后若发现残留的 `ui->旧名` 或 `&类::旧槽` 引用，列出全部 `文件:行号` 并弹框请求确认后联动重试（最多 2 轮，被动打字从不弹模态框）。
+  - 修改先出 diff 预览，确认后写入 Qt Creator **编辑器缓冲区**（每文件一个撤销块，`Ctrl+Z` 可撤销，**不自动保存磁盘**）。与 `Alt+J` NES、多行行内补全并存，互不影响。
 
 详细步骤见 [docs/安装教程.md](docs/安装教程.md) 与 [docs/配置教程.md](docs/配置教程.md)。
 
@@ -56,6 +63,7 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 | [常见问题](docs/常见问题.md) | 触发不补全、响应慢、自动触发失效、422 / 400 / 429 报错等 |
 | [从源码构建](docs/从源码构建.md) | GitHub Actions 云端构建（推荐）与本地构建 |
 | [项目结构](docs/项目结构.md) | 目录说明、请求链路、关键设计 |
+| [跨文件与编辑](docs/跨文件与编辑.md) | 1.2.0 跨文件索引来源、`.ui` 绑定规则、insert/delete/replace JSON 协议、安全校验、确认重试与已知边界 |
 | [Magpie 接入](docs/Magpie接入.md) | 用 Magpie（AI 网关）管理 QodeComplete 的地址、Key 与模型；JSON 覆盖文件 `~/.config/qodecomplete/magpie.json` 的字段与恢复方式 |
 
 插件包内另附一份 `QodeComplete/README.md`，随 zip 一起分发。
@@ -67,9 +75,10 @@ Qt Creator 21 的 AI 代码补全插件：通过任意 **OpenAI 兼容 API** 在
 QodeComplete/                 插件源码（CMake + Qt Creator 插件）
   CMakeLists.txt
   QodeComplete.json.in        插件元数据（版本号在这里）
-  src/                        6 个 .cpp + 6 个 .h
+  src/                        插件源码（含 projectindex.* 索引、editops.* 编辑校验、contextprovider.* 轻量上下文）
   README.md                   随 zip 分发的说明
   LICENSE / NOTICE.md         许可与派生声明
+tests/                        跨文件索引与编辑核心 QtTest 单元测试（CI 先跑）
 docs/                         教程
 magpie-plugin.json            Magpie 插件入口（指向 magpie/）
 magpie/                       Magpie agent 插件（npm 包 magpie-agent-qodecomplete）

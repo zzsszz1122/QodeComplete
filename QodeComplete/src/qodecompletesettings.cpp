@@ -4,6 +4,8 @@
 
 #include "qodecompletesettings.h"
 
+#include "editops.h"
+
 #include "tr.h"
 
 #include <coreplugin/dialogs/ioptionspage.h>
@@ -60,6 +62,8 @@ const char KEY_DEEP_FILES[] = "DeepContextFiles";
 const char KEY_DEEP_CHARS[] = "DeepContextChars";
 const char KEY_FAST_CROSS_FILE[] = "FastCrossFile";
 const char KEY_FAST_CROSS_CHARS[] = "FastCrossFileChars";
+const char KEY_CROSS_FILE_CONTEXT[] = "CrossFileContext";
+const char KEY_STRICT_SYMBOLS[] = "StrictSymbolValidation";
 
 const char STYLE_CHAT[] = "Chat Completions";
 const char STYLE_RESPONSES[] = "Responses";
@@ -483,7 +487,28 @@ Settings::Settings()
     systemPrompt.setSettingsKey(GROUP, KEY_SYSTEM_PROMPT);
     systemPrompt.setLabelText(Tr::tr("系统提示词"));
     systemPrompt.setDisplayStyle(Utils::StringAspect::TextEditDisplay);
+    crossFileContext.setSettingsKey(GROUP, KEY_CROSS_FILE_CONTEXT);
+    crossFileContext.setLabelText(Tr::tr("行内补全附带已验证跨文件上下文（.ui/导出/引用）"));
+    crossFileContext.setDefaultValue(true);
+    crossFileContext.setToolTip(Tr::tr(
+        "开启后，行内补全与 Alt+E 使用从真实项目解析的 .ui 组件清单、导出/成员签名和引用行号片段，"
+        "替代简单的同目录片段猜测。关闭后行内退回“快速跨文件”片段；Alt+E 始终附带已验证上下文。"));
+
+    strictSymbolValidation.setSettingsKey(GROUP, KEY_STRICT_SYMBOLS);
+    strictSymbolValidation.setLabelText(Tr::tr("严格拦截不存在的组件与引用"));
+    strictSymbolValidation.setDefaultValue(true);
+    strictSymbolValidation.setToolTip(Tr::tr(
+        "拦截模型编造的 ui-> 组件名、项目中不存在的本地引号头文件和 &项目类::不存在成员。"
+        "行内补全被拦截时不显示幽灵文本，只提示缺少什么上下文；Alt+E 还会核对删除/替换的精确原文和跨文件残留引用。"));
+
     systemPrompt.setDefaultValue(defaultSystemPrompt());
+
+    resetPrompt.m_buttonText = Tr::tr("恢复推荐提示词");
+    resetPrompt.m_tooltip = Tr::tr("把上方普通行内补全提示词恢复为插件推荐版本（点击设置页“确定”保存后生效，不会自动改写 INI）");
+    resetPrompt.m_icon = QApplication::style()->standardIcon(QStyle::SP_BrowserReload);
+    connect(&resetPrompt, &ButtonAspect::clicked, this, [this] {
+        systemPrompt.setVolatileValue(defaultSystemPrompt());
+    });
 
     aboutText.setText(Tr::tr("QodeComplete 是基于 QodeAssist（作者 Petr Mironychev，https://github.com/Palm1r/QodeAssist）"
                                 "修改开发的 Qt Creator 21 代码补全插件，遵循 GPL-3.0 许可证。"));
@@ -546,6 +571,8 @@ Settings::Settings()
                         nextEditAuto, br,
                         fastCrossFile, br,
                         fastCrossFileChars, br,
+                        crossFileContext, br,
+                        strictSymbolValidation, br,
                         deepFallback, br,
                         deepContextFiles, br,
                         deepContextChars
@@ -566,7 +593,11 @@ Settings::Settings()
             },
             Group {
                 title(Tr::tr("系统提示词")),
-                Column { systemPrompt }
+                Column {
+                    sectionNote(Tr::tr("仅用于普通行内补全；代码会自动追加符号真实性规则。Alt+E 编辑使用独立的结构化提示词，不受“只补当前行”限制。")),
+                    Row { resetPrompt, st },
+                    systemPrompt
+                }
             },
             Space(12),
             horizontalRule(),

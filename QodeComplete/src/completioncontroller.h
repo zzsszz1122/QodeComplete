@@ -4,7 +4,12 @@
 
 #pragma once
 
+#include "editops.h"
+#include "projectindex.h"
+
 #include <QHash>
+#include <QSet>
+#include <memory>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -33,6 +38,8 @@ public:
     // Next Edit Suggestions (Alt+J): predict follow-up edits across the file and
     // walk them with Tab (accept & jump) / Alt+J (skip) / Esc (dismiss all).
     void requestNextEdit(TextEditor::TextEditorWidget *editor);
+    // Structured cross-file insert / delete / replace with verified context and diff preview (Alt+E).
+    void requestEdit(TextEditor::TextEditorWidget *editor);
 
 signals:
     void requestStarted(quint64 requestId);
@@ -111,6 +118,39 @@ private:
     QString recentEditHistoryText(TextEditor::TextDocument *document) const;
     QString numberedCodeWindow(QTextDocument *doc, int centerLine, int otherLine) const;
 
+    void launchStructuredEdit(TextEditor::TextEditorWidget *editor,
+                              bool structuredEdit,
+                              const QString &instruction,
+                              const QString &clarification,
+                              const QStringList &buildHints,
+                              const QStringList &priorityHints,
+                              const QHash<QString, int> &focusLines,
+                              int retryCount,
+                              bool manualTrigger);
+    void processStructuredReply(TextEditor::TextEditorWidget *editor,
+                                const RunningRequest &running,
+                                const QString &text);
+    bool handleInlineReply(TextEditor::TextEditorWidget *editor,
+                           const RunningRequest &running,
+                           const QString &text);
+    void handleNeedContext(TextEditor::TextEditorWidget *editor,
+                           const RunningRequest &running,
+                           const QStringList &missing,
+                           const QString &question,
+                           const QString &extraInstructionContext,
+                           bool offerStructuredFallback);
+    bool validateInlineSnippet(const QString &filePath,
+                               const QString &snippet,
+                               QStringList *problems) const;
+    bool confirmAndApplyPlan(const ValidationResult &plan,
+                             const QHash<QString, QString> &validatedContents);
+    std::shared_ptr<ProjectIndex> projectIndexFor(TextEditor::TextEditorWidget *editor,
+                                                  const QStringList &buildHints,
+                                                  bool forceRebuild,
+                                                  int minTtlMs = 5000);
+    QHash<QString, QString> openBufferTexts() const;
+    QHash<QString, QString> freshContentsForIndex(const std::shared_ptr<ProjectIndex> &index) const;
+
     struct RunningRequest
     {
         quint64 id = 0;
@@ -122,6 +162,16 @@ private:
         bool manual = false;
         bool nextEdit = false;
         int originLine = 1;
+        bool structuredEdit = false;
+        QString instruction;
+        QString clarification;
+        QStringList buildHints;
+        QStringList priorityHints;
+        QHash<QString, int> focusLines;
+        int retryCount = 0;
+        std::shared_ptr<ProjectIndex> index;
+        QSet<QString> allowedFiles; // ProjectIndex::pathKey
+        QHash<QString, QVector<QPair<int, int>>> shownRanges;
     };
 
     // Counts completions that did not change the number of lines in the document.
@@ -146,6 +196,11 @@ private:
     QHash<TextEditor::TextEditorWidget *, QTimer *> m_nextEditTimers;
     quint64 m_lastRequestId = 0;
     int m_recentCharCount = 0;
+
+    std::shared_ptr<ProjectIndex> m_index;
+    QStringList m_indexBuildHints;
+    qint64 m_indexBuiltAtMs = 0;
+    bool m_indexDirty = true;
 };
 
 } // namespace QodeComplete

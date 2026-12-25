@@ -103,6 +103,23 @@ void QodeCompletePlugin::initialize()
         }
     });
 
+    // Structured cross-file insert / delete / replace with verified context and diff preview
+    ActionBuilder editAction(this, "QodeComplete.RequestEdit");
+    editAction.setText(Tr::tr("QodeComplete AI 编辑（插入/删除/替换）..."));
+    editAction.setToolTip(Tr::tr("对选区或光标附近代码执行跨文件插入、删除或替换，带真实符号校验与 diff 预览 (Alt+E)"));
+    editAction.setDefaultKeySequence(QKeySequence(Qt::ALT | Qt::Key_E));
+    editAction.addToContainer(Core::Constants::M_TOOLS, Core::Constants::G_DEFAULT_TWO);
+    editAction.addOnTriggered(this, [this] {
+        if (auto *editor = TextEditor::TextEditorWidget::currentTextEditorWidget()) {
+            if (!settings().enabled()) {
+                MessageManager::writeDisrupting(
+                    Tr::tr("QodeComplete 已在设置中关闭，请在 设置 → QodeComplete 中启用。"));
+                return;
+            }
+            m_controller->requestEdit(editor);
+        }
+    });
+
     ActionBuilder settingsAction(this, "QodeComplete.OpenSettings");
     settingsAction.setText(Tr::tr("QodeComplete 设置..."));
     settingsAction.setToolTip(Tr::tr("配置 API Key、Base URL 与模型"));

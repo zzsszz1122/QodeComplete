@@ -42,10 +42,17 @@ add_qtc_plugin(QodeComplete
     src/textprocessor.cpp
     src/contextprovider.h
     src/contextprovider.cpp
+    src/projectindex.h
+    src/projectindex.cpp
+    src/editops.h
+    src/editops.cpp
     src/buttonaspect.h
 )
 
 target_include_directories(QodeComplete PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if (MSVC)
+  target_compile_options(QodeComplete PRIVATE /utf-8)
+endif()
 
 # convenient "run Qt Creator with this plugin" target when building against a
 # Qt Creator build tree

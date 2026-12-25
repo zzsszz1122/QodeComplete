@@ -3,6 +3,10 @@ name: Build QodeComplete (MSVC, for official Qt Creator 21)
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'QodeComplete/**'
+      - 'tests/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +30,20 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Build and run cross-file/edit core unit tests
+        run: |
+          $output = cmake -S "${{ github.workspace }}\tests" -B "$env:RUNNER_TEMP\core-tests-build" -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64" 2>&1
+          $output | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) { throw "Core tests configure failed" }
+          $buildOut = cmake --build "$env:RUNNER_TEMP\core-tests-build" --parallel 4 2>&1
+          $buildOut | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) { throw "Core tests build failed" }
+          $testOut = ctest --test-dir "$env:RUNNER_TEMP\core-tests-build" --output-on-failure -V 2>&1
+          $testOut | ForEach-Object { Write-Output $_ }
+          if ($LASTEXITCODE -ne 0) { throw "Core unit tests failed" }
 
       - name: Download Qt Creator 21.0.0 source
         run: |
@@ -105,7 +123,7 @@ jobs:
           Copy-Item "${{ github.workspace }}\QodeComplete\README.md" $dist
           Copy-Item "${{ github.workspace }}\QodeComplete\LICENSE" "$dist\LICENSE.txt"
           Copy-Item "${{ github.workspace }}\QodeComplete\NOTICE.md" $dist
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.7-qtcreator21-win64.zip"
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.2.0-qtcreator21-win64.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zip
           Get-ChildItem $zip | Select-Object Name, Length
 
@@ -113,7 +131,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "$env:RUNNER_TEMP\QodeComplete-1.1.7-qtcreator21-win64.zip"
-          $tag = "v1.0.${{ github.run_number }}"
-          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.1.7 for Qt Creator 21 (Windows x64)" --notes "QodeComplete 1.1.7: Fix freeze/crash when Qt Creator native completion popup and AI inline ghost text appear together, plus heap corruption and brace balance fixes. (1) Native assist mutex: AI auto-requests are suppressed while any Qt::Popup (native completion list, function hint, menu) is active; AI results arriving while native popup is open are dropped; active AI LLMSuggestion ghost text yields/clears within 25ms when native popup appears. (2) Fixed NextEditSuggestion::apply use-after-free (removed self-deleting clearSuggestion inside apply; safe deferred cleanup via singleShot with pointer-identity check). (3) Removed manual TextMark gutter icons and 300ms mark polling that caused dangling-pointer heap corruption (0xc0000374) and TextEditor.dll 0xc0000005 crashes. (4) Brace completeness: prompt BRACE RULE + suffix trim protection for closing braces + local brace-balance pass."
+          $zip = "$env:RUNNER_TEMP\QodeComplete-1.2.0-qtcreator21-win64.zip"
+          $tag = "v1.2.${{ github.run_number }}"
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --title "QodeComplete 1.2.0 for Qt Creator 21 (Windows x64)" --notes "QodeComplete 1.2.0: Merged on top of 1.1.7 (keeps multi-line completion, Alt+J Next Edit Suggestions, native completion popup mutex and crash fixes). Adds verified cross-file index (exact .ui XML widget/layout/action names, CMake/.pro targets and link libraries, exported classes, slots/members, file:line references, unsaved buffers), strict anti-hallucination checks for ui-> / local quoted includes / &ProjectClass::member, Alt+E cross-file insert/delete/replace with exact expected text and shown-range enforcement, dangling reference detection listing file:line locations, need_context confirmation loop (max 2 retries, only user-typed .ui becomes explicit binding, passive typing never modals), diff preview and atomic editor-buffer application with one undo group per file (never auto-saves). Core unit tests run in CI before building the plugin."
           if ($LASTEXITCODE -ne 0) { throw "Release failed" }

@@ -38,6 +38,13 @@ struct CompletionInput
     bool nextEdit = false;
     int editFocusLine = 1;
     QString recentEdits;
+    // Structured cross-file insert/delete/replace mode (Alt+E). Returns strict JSON envelope.
+    bool structuredEdit = false;
+    QString editInstruction;
+    int selectionStartLine = 0;
+    int selectionEndLine = 0;
+    QString selectedText;
+    QString userClarification;
 };
 
 class CompletionEngine : public QObject

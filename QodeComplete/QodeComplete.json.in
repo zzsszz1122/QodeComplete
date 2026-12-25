@@ -1,13 +1,13 @@
 {
     "Id" : "qodecomplete",
     "Name" : "QodeComplete",
-    "Version" : "1.1.7",
+    "Version" : "1.2.0",
     "CompatVersion" : "${IDE_VERSION}",
     "Vendor" : "QodeComplete contributors",
     "VendorId" : "qodecomplete",
     "Copyright" : "(C) ${IDE_COPYRIGHT_YEAR} QodeComplete contributors, portions (C) 2024-2026 Petr Mironychev (QodeAssist)",
     "License" : "GPLv3",
-    "Description" : "AI code completion for Qt Creator through any OpenAI-compatible API. Supports API key, custom base URL, Chat Completions and the OpenAI Responses API. Modified version based on QodeAssist by Petr Mironychev (https://github.com/Palm1r/QodeAssist).",
+    "Description" : "AI completion, NES (Alt+J) and verified cross-file insert/delete/replace editing (Alt+E) for Qt Creator 21 via OpenAI-compatible APIs. Uses real .ui XML, build manifests, exported symbols and reference locations with strict anti-hallucination checks.",
     "Url" : "https://github.com/Palm1r/QodeAssist",
     ${IDE_PLUGIN_DEPENDENCIES}
 }

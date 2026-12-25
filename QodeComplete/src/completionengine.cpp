@@ -4,6 +4,8 @@
 
 #include "completionengine.h"
 
+#include "editops.h"
+
 #include "tr.h"
 
 #include <QJsonArray>
@@ -22,14 +24,46 @@ namespace QodeComplete {
 
 namespace {
 
+QString contentToString(const QJsonValue &value)
+{
+    if (value.isString())
+        return value.toString();
+    if (value.isArray()) {
+        QString out;
+        for (const QJsonValue &part : value.toArray()) {
+            if (part.isObject())
+                out += part.toObject().value(QStringLiteral("text")).toString();
+        }
+        return out;
+    }
+    return {};
+}
+
 QString buildUserMessage(const CompletionInput &input)
 {
+    if (input.structuredEdit) {
+        QString message;
+        message += QStringLiteral("Language: %1\nTarget file: %2\n\n").arg(input.language, input.filePath);
+        message += QStringLiteral("VERIFIED PROJECT CONTEXT (real project ground truth; line-numbered excerpts below are the ONLY lines you may edit):\n%1\n\n")
+                       .arg(input.extraContext);
+        message += QStringLiteral("EDIT TASK INSTRUCTION://n%1//n//n").arg(input.editInstruction);
+        if (input.selectionStartLine > 0) {
+            message += QStringLiteral("User selected lines %1-%2 of target file://n%3//n//n")
+                           .arg(input.selectionStartLine)
+                           .arg(input.selectionEndLine)
+                           .arg(input.selectedText);
+        }
+        if (!input.userClarification.isEmpty())
+            message += QStringLiteral("User clarification / confirmed context from previous round://n%1//n//n").arg(input.userClarification);
+        message += QStringLiteral("Return ONLY one JSON object: status=\"ok\" with operations (insert/delete/replace) OR status=\"need_context\" with missing and question. Never invent file paths, lines or symbols.");
+        return message;
+    }
     // Stable context goes first (prompt-cache friendly), cursor context last.
     QString message;
     if (!input.language.isEmpty())
         message += QStringLiteral("Language: %1\n\n").arg(input.language);
     if (!input.extraContext.isEmpty()) {
-        message += QStringLiteral("Project context (exact identifiers and reference code; do NOT repeat them in output):\n%1\n")
+        message += QStringLiteral("Project context (exact identifiers and reference code; do NOT repeat them in output; names inside ATTACHED_FILE are verified ground truth):\n%1\n")
                        .arg(input.extraContext);
     }
     if (!input.filePath.isEmpty()) {
@@ -193,11 +227,16 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // models, which always think and reject unknown parameters.
     const bool sendThinkingSwitch = !input.deep && disableThinking && !reasoning
                                     && s.canDisableThinking();
-    QString system = input.nextEdit ? QString::fromLatin1(kNextEditSystemPrompt)
-                                    : s.systemPrompt().trimmed();
-    if (input.multiLine && !input.nextEdit)
+    QString system = input.structuredEdit ? structuredEditSystemPrompt()
+                      : input.nextEdit      ? QString::fromLatin1(kNextEditSystemPrompt)
+                                            : s.systemPrompt().trimmed();
+    if (input.multiLine && !input.nextEdit && !input.structuredEdit)
         system = buildMultiLineSystemPrompt(system);
-    const QString user = input.nextEdit ? buildNextEditUserMessage(input) : buildUserMessage(input);
+    if (!input.nextEdit && !input.structuredEdit)
+        system += inlineIntegrityPromptSuffix();
+    const QString user = input.structuredEdit ? buildUserMessage(input)
+                         : input.nextEdit     ? buildNextEditUserMessage(input)
+                                              : buildUserMessage(input);
 
     QJsonObject payload;
     payload["model"] = model;
@@ -206,7 +245,9 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     // Reasoning models spend output tokens on thinking first; too small a cap
     // would leave no room for the actual completion text.
     qint64 cap = s.maxOutputTokens();
-    if (input.nextEdit)
+    if (input.structuredEdit)
+        cap = std::max<qint64>(cap, bumpTokens ? 8192 : 4096);
+    else if (input.nextEdit)
         cap = std::max<qint64>(cap, 1024);
     if (input.deep)
         cap = std::max<qint64>(cap, 2048);
@@ -215,7 +256,7 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
     else if (sendThinkingSwitch)
         cap = std::max<qint64>(cap, input.multiLine ? 768 : 512);
     if (bumpTokens)
-        cap = std::max<qint64>(cap, input.deep ? 4096 : 1024);
+        cap = std::max<qint64>(cap, input.structuredEdit ? 8192 : (input.deep ? 4096 : 1024));
     const int maxTokens = static_cast<int>(cap);
     // o-series / gpt-5 models always think; the thinking switch does not apply to
     // them, so their reasoning_effort is kept as configured.
@@ -247,7 +288,7 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
                 payload["reasoning_effort"] = effort;
         } else {
             payload["max_tokens"] = maxTokens;
-            payload["temperature"] = input.nextEdit ? std::min(s.temperature(), 0.2) : s.temperature();
+            payload["temperature"] = (input.nextEdit || input.structuredEdit) ? std::min(s.temperature(), 0.2) : s.temperature();
             if (sendThinkingSwitch)
                 payload["thinking"] = QJsonObject{{"type", "disabled"}};
         }
@@ -268,6 +309,7 @@ void CompletionEngine::request(quint64 requestId, const CompletionInput &input)
     }
 
     const bool disableThinking = input.nextEdit
+                                 || (!input.deep && input.structuredEdit)
                                  || (!input.deep
                                      && (s.thinkingDisabled() || m_thinkingDisabledModels.contains(model)));
     startRequest(requestId, input, disableThinking, false, false, 0);
@@ -450,7 +492,7 @@ void CompletionEngine::handleChatEvent(ActiveRequest &req, const QJsonObject &ob
     const QJsonObject choice = choices.first().toObject();
 
     const QJsonObject delta = choice.value("delta").toObject();
-    req.text += delta.value("content").toString();
+    req.text += contentToString(delta.value("content"));
 
     // Thinking models (DeepSeek-V4, GLM, Kimi, ...) stream their chain of thought in
     // "reasoning_content" (or "reasoning"). Count it so an empty answer can be
@@ -559,7 +601,7 @@ void CompletionEngine::handlePlainJson(ActiveRequest &req, const QJsonObject &ob
         if (!choices.isEmpty()) {
             const QJsonObject choice = choices.first().toObject();
             const QJsonObject message = choice.value("message").toObject();
-            req.text += message.value("content").toString();
+            req.text += contentToString(message.value("content"));
             const QString reasoning = message.value("reasoning_content").toString();
             if (!reasoning.isEmpty())
                 req.reasoningChars += reasoning.size();
@@ -646,6 +688,23 @@ void CompletionEngine::finalize(const ActiveRequest &info,
     const CompletionInput &input = info.input;
     const Settings &s = settings();
     const QString model = s.effectiveModel();
+
+    if (input.structuredEdit) {
+        if (finishReason == QLatin1String("length") && !info.tokenBumped) {
+            startRequest(id, input, info.thinkingDisabled || s.canDisableThinking(), true, true, info.netRetries);
+            return;
+        }
+        if (text.trimmed().isEmpty()) {
+            if (!info.tokenBumped) {
+                startRequest(id, input, true, true, true, info.netRetries);
+                return;
+            }
+            emit completionFailed(id, Tr::tr("编辑模型未返回内容（输出预算被思考耗尽或接口异常）。请确认思考模式或更换模型后重试。"));
+            return;
+        }
+        emit completionReady(id, text);
+        return;
+    }
 
     if (input.nextEdit) {
         // NES empty output means "no follow-up edit needed": hand it back to the

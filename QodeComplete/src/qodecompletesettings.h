@@ -64,6 +64,8 @@ public:
     Utils::IntegerAspect deepContextChars{this};
     Utils::BoolAspect fastCrossFile{this};
     Utils::IntegerAspect fastCrossFileChars{this};
+    Utils::BoolAspect crossFileContext{this};
+    Utils::BoolAspect strictSymbolValidation{this};
 
     // Generation
     Utils::IntegerAspect maxOutputTokens{this};
@@ -71,6 +73,7 @@ public:
     Utils::SelectionAspect thinkingMode{this};
     Utils::SelectionAspect reasoningEffort{this};
     Utils::StringAspect systemPrompt{this};
+    ButtonAspect resetPrompt{this};
     Utils::TextDisplay aboutText{this};
 
     // Raw values stored in Qt Creator's settings (what the settings page shows).
