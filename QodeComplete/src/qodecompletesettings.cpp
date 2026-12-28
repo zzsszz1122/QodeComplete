@@ -439,9 +439,9 @@ Settings::Settings()
     multiLineCompletion.setLabelText(Tr::tr("跨行补全（一次补多行灰字，Tab 全收）"));
     multiLineCompletion.setDefaultValue(false);
     multiLineCompletion.setToolTip(Tr::tr(
-        "默认关闭：严格遵守系统提示词中的“只补当前行”规则，避免一次输出一大段未经验证的代码。\n"
-        "开启后：允许一次给出 1~3 行补全，但仍保留“不确定/缺上下文宁可不输出或返回 need_context”的安全规则，"
-        "且所有 ui-> 组件名仍须通过项目 .ui XML 校验，幻觉代码一律拦截。"));
+        "默认关闭：严格遵守系统提示词中的“只补当前行”规则。\n"
+        "即使开启，也绝不删除你自定义提示词里的“只补当前行/禁止换行/模糊不输出”规则，并始终尊重 MaxOutputTokens；"
+        "ui-> 组件名与本地头文件存在性校验始终强制开启，幻觉代码一律拦截。"));
 
     nextEditAuto.setSettingsKey(GROUP, KEY_NEXT_EDIT_AUTO);
     nextEditAuto.setLabelText(Tr::tr("自动预测下一处联动修改（NES）"));

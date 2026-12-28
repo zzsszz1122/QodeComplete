@@ -79,39 +79,14 @@ QString buildUserMessage(const CompletionInput &input)
 
 QString buildMultiLineSystemPrompt(QString system)
 {
-    // Remove line-only formatting restrictions ONLY when the user explicitly enabled multi-line mode.
-    // Never remove "output nothing when ambiguous" safety rules: guessing is strictly forbidden.
-    static const QRegularExpression singleLineRule(
-        QStringLiteral(R"(^\s*3\.\s*Complete only the current line[^\n]*\n?)"),
-        QRegularExpression::MultilineOption);
-    system.remove(singleLineRule);
-
-    static const QRegularExpression commentSingleLineOnly(
-        QStringLiteral(R"(Never emit a separate comment line\.)"));
-    system.replace(commentSingleLineOnly,
-                   QStringLiteral("Separate short comment lines are fine when starting a new block."));
-
-    // Also drop generic single-line-only phrasings if a custom prompt uses different numbering.
-    static const QRegularExpression genericSingleLine(
-        QStringLiteral(R"((Complete only the current line|Never emit a newline character)[^\n]*)"),
-        QRegularExpression::CaseInsensitiveOption);
-    system.remove(genericSingleLine);
-
+    // Never strip or rewrite the user's own formatting / safety rules (single-line, no-newline, anti-guessing).
     system = system.trimmed();
     system += QStringLiteral(
-        "\nMulti-line rules (override earlier line-only formatting rules ONLY, never override anti-guessing rules):\n"
-        "- You MAY emit newline characters to complete up to 2-3 closely related lines at once; prefer 1 line when "
-        "the next statement is not completely clear from context.\n"
-        "- SAFETY RULE (cannot be overridden): NEVER guess widget names, ui-> members, function names or variables. "
-        "If unsure, missing cross-file context, or intent is ambiguous, output nothing (empty string) or the "
-        "need_context JSON requested by the symbol-integrity rules. Do NOT fill uncertainty with guesses.\n"
-        "- Preserve exact indentation on every new line (use spaces matching the surrounding code).\n"
-        "- NEVER repeat full statements that already appear AFTER <cursor>. However, BRACE RULE: every "
-        "opening '{' you emit for a NEW block (if/for/while/switch/function/lambda) MUST have its own "
-        "matching closing '}' in your output, with the same indentation as its '{' line. NEVER omit a "
-        "block's closing '}' just because another '}' (belonging to the outer function) appears after "
-        "<cursor>. The ONLY exception: if the very next line after <cursor> is already a closing '}' with "
-        "the EXACT same indentation and closes THIS exact block, omit only that one line.");
+        "\nAdditional multi-line allowance (secondary to all user rules above):\n"
+        "- If and ONLY if the rules above allow newlines, you may emit up to 2 lines when the continuation is clear; "
+        "otherwise stay on the current line. NEVER violate a user 'current line only' or 'no newline' rule.\n"
+        "- Output raw C++ code ONLY (no JSON, no prose, no <cursor> marker). Never repeat code after <cursor>.\n"
+        "- NEVER guess widget names, ui-> members, functions or variables. If unsure, output nothing (empty string).");
     return system;
 }
 
@@ -245,14 +220,12 @@ QByteArray CompletionEngine::buildPayload(const CompletionInput &input,
         cap = std::max<qint64>(cap, 1024);
     if (input.deep)
         cap = std::max<qint64>(cap, 2048);
-    if (reasoning)
+    if (reasoning && !input.multiLine)
         cap = std::max<qint64>(cap, 1024);
-    else if (input.multiLine && !input.structuredEdit)
-        cap = std::max<qint64>(cap, 384);
-    // Ordinary single-line inline completion respects the user's MaxOutputTokens setting (no 512/768 floor).
+    // Inline completion (single or multi-line) respects the user's MaxOutputTokens (no 384/768 floor).
     if (bumpTokens)
         cap = std::max<qint64>(cap, input.structuredEdit ? 8192
-                                                       : (input.deep ? 4096 : (input.multiLine ? 1024 : 128)));
+                                                       : (input.deep ? 4096 : 256));
     const int maxTokens = static_cast<int>(cap);
     // o-series / gpt-5 models always think; the thinking switch does not apply to
     // them, so their reasoning_effort is kept as configured.
@@ -715,6 +688,13 @@ void CompletionEngine::finalize(const ActiveRequest &info,
         if (markerIdx >= 0)
             cleanedText = cleanedText.left(markerIdx);
         emit completionReady(id, cleanedText);
+        return;
+    }
+
+    // A 'length' stop means the last token/identifier may be sliced in half (e.g. ui->ret...):
+    // retry once with a modest 256-token cap so we get a complete statement, never a huge dump.
+    if (finishReason == QLatin1String("length") && !info.tokenBumped && !input.structuredEdit) {
+        startRequest(id, input, true, true, true, info.netRetries);
         return;
     }
 

@@ -216,11 +216,35 @@ bool isSkippedDirName(const QString &name)
         return true;
     if (lower == QLatin1String("node_modules") || lower == QLatin1String("cmakefiles")
         || lower == QLatin1String("_backup") || lower == QLatin1String("dist")
-        || lower == QLatin1String("out"))
+        || lower == QLatin1String("out") || lower == QLatin1String("third_party")
+        || lower == QLatin1String("3rdparty"))
         return true;
-    if (lower.startsWith(QLatin1String("build")) || lower.startsWith(QLatin1String("cmake-build")))
+    if (lower.contains(QLatin1String("backup")) || lower.startsWith(QLatin1String("old_version")))
+        return true;
+    if (lower.startsWith(QLatin1String("build")) || lower.startsWith(QLatin1String("cmake-build"))
+        || lower.endsWith(QLatin1String("-build")) || lower.contains(QLatin1String("-build-")))
         return true;
     return false;
+}
+
+bool hasBuildManifest(const QString &dirPath)
+{
+    if (QFileInfo::exists(dirPath + QStringLiteral("/CMakeLists.txt")))
+        return true;
+    const QDir dir(dirPath);
+    return !dir.entryList({QStringLiteral("*.pro")}, QDir::Files).isEmpty();
+}
+
+QString nearestManifestDir(const QString &startDir)
+{
+    QDir probe(startDir);
+    for (int depth = 0; depth < 10; ++depth) {
+        if (hasBuildManifest(probe.absolutePath()))
+            return probe.absolutePath();
+        if (!probe.cdUp())
+            break;
+    }
+    return QString();
 }
 
 } // namespace
@@ -346,23 +370,21 @@ bool ProjectIndex::build(const QString &startFilePath,
     const QString startAbs = normalisedAbsolutePath(startFilePath);
     const QString startDir = QFileInfo(startAbs).absolutePath();
 
-    // Choose the outermost manifest/.git root within 8 ancestors so src/ sub-CMakeLists
-    // do not hide sibling forms/ or include/ directories.
-    QString chosenRoot;
-    QDir probe(startDir);
-    for (int depth = 0; depth < 8; ++depth) {
-        const QString dirPath = probe.absolutePath();
-        const bool hasManifest = QFileInfo::exists(dirPath + QStringLiteral("/CMakeLists.txt"))
-                                 || !probe.entryList({QStringLiteral("*.pro")}, QDir::Files).isEmpty();
-        const bool hasGit = QFileInfo::exists(dirPath + QStringLiteral("/.git"));
-        if (hasManifest || hasGit) {
-            // Never treat a whole drive root as the project root unless it is a git repo.
-            const bool isDriveRoot = probe.isRoot();
-            if (!isDriveRoot || hasGit)
-                chosenRoot = dirPath;
+    // Nearest build manifest directory is the current project root (e.g. D:/QT_work/<Proj>).
+    // Do not climb to an outermost manifest and merge sibling/outer trees together.
+    m_extraRoots.clear();
+    m_workspaceRoot.clear();
+    m_workspaceProjects.clear();
+    m_projectRootCache.clear();
+    QString chosenRoot = nearestManifestDir(startDir);
+    if (chosenRoot.isEmpty()) {
+        QDir probe(startDir);
+        for (int depth = 0; depth < 8; ++depth) {
+            if (QFileInfo::exists(probe.absolutePath() + QStringLiteral("/.git")))
+                chosenRoot = probe.absolutePath();
+            if (!probe.cdUp())
+                break;
         }
-        if (!probe.cdUp())
-            break;
     }
     m_rootIsFallback = chosenRoot.isEmpty();
     m_rootPath = m_rootIsFallback ? startDir : chosenRoot;
@@ -486,12 +508,23 @@ bool ProjectIndex::build(const QString &startFilePath,
     };
 
     m_explicitUiHintKeys.clear();
+    QStringList dirHints;
     for (const QString &hint : hintPaths) {
         QString candidate = hint.trimmed();
         if (candidate.isEmpty())
             continue;
-        if (candidate.startsWith(QStringLiteral("file:///")))
+        if (candidate.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
             candidate = QUrl(candidate).toLocalFile();
+        const QString dirCandidate = QDir::isAbsolutePath(candidate)
+                                         ? candidate
+                                         : QDir(m_rootPath).filePath(candidate);
+        if (QFileInfo(dirCandidate).isDir()) {
+            const QString cleanDir = normalisedAbsolutePath(dirCandidate);
+            if (pathKey(cleanDir) != pathKey(m_rootPath) && dirHints.size() < 6
+                && !dirHints.contains(cleanDir))
+                dirHints.append(cleanDir);
+            continue;
+        }
         QString abs;
         if (QDir::isAbsolutePath(candidate) && QFileInfo::exists(candidate)) {
             abs = candidate;
@@ -525,6 +558,18 @@ bool ProjectIndex::build(const QString &startFilePath,
                 m_explicitUiHintKeys.insert(key);
         }
     }
+
+    // Pin core files FIRST so current file, paired header/source and same-dir .ui are never dropped by cap.
+    auto addCore = [&](const QString &p) {
+        if (QFileInfo::exists(p) || bufferByKey.contains(pathKey(p)))
+            addCandidate(p);
+    };
+    addCore(startAbs);
+    const QString startStem = QFileInfo(startAbs).completeBaseName();
+    static const QStringList coreExts = { QStringLiteral("ui"), QStringLiteral("h"), QStringLiteral("hpp"),
+                                          QStringLiteral("cpp"), QStringLiteral("cc") };
+    for (const QString &ext : coreExts)
+        addCore(QDir(startDir).filePath(startStem + QLatin1Char('.') + ext));
 
     for (const ManifestRef &ref : manifestRefs) {
         const QString p = ref.token.startsWith(QLatin1Char('/')) || QDir::isAbsolutePath(ref.token)
@@ -578,6 +623,25 @@ bool ProjectIndex::build(const QString &startFilePath,
         m_files.append(f);
     }
 
+    reparseMetadata();
+
+    for (const QString &dirPath : dirHints)
+        includeProjectDirectory(dirPath, openBuffers);
+
+    scanWorkspaceProjects();
+    return !m_files.isEmpty() || QFileInfo::exists(startAbs);
+}
+
+void ProjectIndex::reparseMetadata()
+{
+    m_targets.clear();
+    m_uiFiles.clear();
+    m_classSymbols.clear();
+    m_classBases.clear();
+    m_classHeaders.clear();
+    m_qrcResources.clear();
+    m_qmlExports.clear();
+
     // 3. Parse build targets and link relationships.
     for (const IndexedFile &f : m_files) {
         if (f.suffix == QLatin1String("cmake")) {
@@ -602,6 +666,7 @@ bool ProjectIndex::build(const QString &startFilePath,
                     BuildTargetInfo t;
                     t.name = tokens.first();
                     t.buildSystem = QStringLiteral("CMake");
+                    t.manifestDirAbs = QFileInfo(f.absolutePath).absolutePath();
                     t.manifestRelativePath = f.relativePath;
                     m_targets.append(t);
                 } else if (cmd == QLatin1String("target_sources") && tokens.size() >= 2) {
@@ -636,6 +701,7 @@ bool ProjectIndex::build(const QString &startFilePath,
             BuildTargetInfo t;
             t.name = QFileInfo(f.absolutePath).completeBaseName();
             t.buildSystem = QStringLiteral("qmake");
+            t.manifestDirAbs = QFileInfo(f.absolutePath).absolutePath();
             t.manifestRelativePath = f.relativePath;
             static const QRegularExpression assignRe(
                 QStringLiteral("(SOURCES|HEADERS|FORMS|RESOURCES|LIBS)\\s*(?:\\+?=)\\s*([^\\r\\n]*)"));
@@ -660,7 +726,8 @@ bool ProjectIndex::build(const QString &startFilePath,
     // Normalise target file tokens into verified relative paths where possible.
     for (BuildTargetInfo &t : m_targets) {
         QStringList resolved;
-        const QFileInfo manifestAbs = QFileInfo(m_rootPath + QLatin1Char('/') + t.manifestRelativePath);
+        const QString manifestDir = t.manifestDirAbs.isEmpty() ? m_rootPath : t.manifestDirAbs;
+        const QFileInfo manifestAbs(QDir(manifestDir).filePath(QStringLiteral("CMakeLists.txt")));
         for (QString token : t.files) {
             token.replace(QStringLiteral("${CMAKE_CURRENT_SOURCE_DIR}"), manifestAbs.absolutePath());
             QString absCandidate = QDir(manifestAbs.absolutePath()).filePath(token);
@@ -1003,7 +1070,6 @@ bool ProjectIndex::build(const QString &startFilePath,
             }
         }
     }
-    return !m_files.isEmpty() || QFileInfo::exists(startAbs);
 }
 
 int ProjectIndex::scoreUiCandidate(const QString &filePath, const UiFileInfo &ui) const
@@ -1046,6 +1112,11 @@ int ProjectIndex::scoreUiCandidate(const QString &filePath, const UiFileInfo &ui
     if (m_explicitUiHintKeys.contains(pathKey(ui.absolutePath)))
         score += 200;
 
+    // Same-directory stem pair (mainwindow.cpp <-> mainwindow.ui) always beats other dirs/copies.
+    if (QFileInfo(filePath).absolutePath() == QFileInfo(ui.absolutePath).absolutePath()
+        && fileStem.compare(uiStem, Qt::CaseInsensitive) == 0)
+        score += 1000;
+
     return score;
 }
 
@@ -1057,6 +1128,8 @@ const UiFileInfo *ProjectIndex::uiForFile(const QString &filePath) const
     const UiFileInfo *bestInfo = nullptr;
     bool tied = false;
     for (const UiFileInfo &ui : m_uiFiles) {
+        if (pathKey(projectRootFor(ui.absolutePath)) != pathKey(projectRootFor(filePath)))
+            continue;
         const int s = scoreUiCandidate(filePath, ui);
         if (s <= 0)
             continue;
@@ -1078,6 +1151,8 @@ QStringList ProjectIndex::uiCandidatesForFile(const QString &filePath) const
     int best = 0;
     QVector<const UiFileInfo *> tied;
     for (const UiFileInfo &ui : m_uiFiles) {
+        if (pathKey(projectRootFor(ui.absolutePath)) != pathKey(projectRootFor(filePath)))
+            continue;
         const int s = scoreUiCandidate(filePath, ui);
         if (s <= 0)
             continue;
@@ -1369,6 +1444,325 @@ QString numberedExcerpt(const IndexedFile &f,
 
 } // namespace
 
+QString ProjectIndex::projectRootFor(const QString &filePath) const
+{
+    const QString abs = normalisedAbsolutePath(filePath);
+    const QString dir = QFileInfo(abs).absolutePath();
+    const QString cacheKey = pathKey(dir);
+    const auto it = m_projectRootCache.constFind(cacheKey);
+    if (it != m_projectRootCache.constEnd())
+        return it.value();
+
+    QString knownRoot;
+    const auto matchRoot = [&](const QString &root) {
+        const QString r = normalisedAbsolutePath(root);
+        if ((dir == r || dir.startsWith(r + QLatin1Char('/'))) && r.size() > knownRoot.size())
+            knownRoot = r;
+    };
+    matchRoot(m_rootPath);
+    for (const QString &extra : m_extraRoots)
+        matchRoot(extra);
+
+    QString result = nearestManifestDir(dir);
+    if (!result.isEmpty() && !m_workspaceRoot.isEmpty()
+        && pathKey(result) == pathKey(m_workspaceRoot)) {
+        result.clear();
+    }
+    if (result.isEmpty())
+        result = knownRoot.isEmpty() ? dir : knownRoot;
+    m_projectRootCache.insert(cacheKey, result);
+    return result;
+}
+
+void ProjectIndex::scanWorkspaceProjects()
+{
+    m_workspaceRoot.clear();
+    m_workspaceProjects.clear();
+    if (m_rootPath.isEmpty())
+        return;
+
+    QDir probe(QFileInfo(m_rootPath).absolutePath()); // parent of current project dir
+    for (int depth = 0; depth < 4; ++depth) {
+        if (probe.isRoot() || !probe.exists())
+            break;
+        const QString parentDir = probe.absolutePath();
+        const QFileInfoList entries = QDir(parentDir).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        QVector<WorkspaceProjectInfo> found;
+        for (const QFileInfo &info : entries) {
+            const QString name = info.fileName();
+            if (isSkippedDirName(name) || name.contains(QLatin1String("qt-creator"), Qt::CaseInsensitive))
+                continue;
+            if (!hasBuildManifest(info.absoluteFilePath()))
+                continue;
+            WorkspaceProjectInfo wp;
+            wp.dirPath = normalisedAbsolutePath(info.absoluteFilePath());
+            wp.dirName = name;
+            wp.names.append(name);
+            bool ok = false;
+            const QString cmText = readDiskUtf8(wp.dirPath + QStringLiteral("/CMakeLists.txt"), &ok);
+            if (!cmText.isEmpty()) {
+                static const QRegularExpression projRe(
+                    QStringLiteral("\\bproject\\s*\\(\\s*([A-Za-z0-9_.+-]+)"),
+                    QRegularExpression::CaseInsensitiveOption);
+                QRegularExpressionMatchIterator it = projRe.globalMatch(cmText);
+                while (it.hasNext())
+                    wp.names.append(it.next().captured(1));
+                static const QRegularExpression tgtRe(
+                    QStringLiteral("\\b(?:add_executable|add_library|qt_add_executable|qt_add_library)\\s*\\(\\s*([A-Za-z0-9_.+-]+)"),
+                    QRegularExpression::CaseInsensitiveOption);
+                QRegularExpressionMatchIterator tit = tgtRe.globalMatch(cmText);
+                while (tit.hasNext())
+                    wp.names.append(tit.next().captured(1));
+            }
+            const QDir d(wp.dirPath);
+            const QStringList pros = d.entryList({QStringLiteral("*.pro")}, QDir::Files);
+            for (const QString &pro : pros) {
+                const QString t = readDiskUtf8(d.filePath(pro), &ok);
+                static const QRegularExpression targetRe(
+                    QStringLiteral("(?:^|\\n)\\s*TARGET\\s*=\\s*([^\\r\\n#]+)"));
+                const QRegularExpressionMatch m = targetRe.match(t);
+                if (m.hasMatch())
+                    wp.names.append(m.captured(1).trimmed());
+            }
+            wp.names.removeDuplicates();
+            found.append(wp);
+        }
+        if (found.size() >= 3) {
+            m_workspaceRoot = normalisedAbsolutePath(parentDir);
+            m_workspaceProjects = found;
+            return;
+        }
+        if (!probe.cdUp())
+            break;
+    }
+}
+
+QStringList ProjectIndex::findProjectDirs(const QString &nameOrPath) const
+{
+    QString q = nameOrPath.trimmed();
+    q.remove(QLatin1Char('"'));
+    q.remove(QLatin1Char('\''));
+    q = QDir::cleanPath(q);
+    if (q.isEmpty() || q == QLatin1String("."))
+        return {};
+
+    QStringList exact;
+    QStringList fuzzy;
+    for (const WorkspaceProjectInfo &wp : m_workspaceProjects) {
+        bool isExact = pathKey(wp.dirPath) == pathKey(q)
+                       || wp.dirName.compare(q, Qt::CaseInsensitive) == 0
+                       || q.compare(QFileInfo(wp.dirPath).absoluteFilePath(), Qt::CaseInsensitive) == 0;
+        for (const QString &n : wp.names) {
+            if (n.compare(q, Qt::CaseInsensitive) == 0)
+                isExact = true;
+        }
+        if (q.endsWith(QLatin1Char('/') + wp.dirName, Qt::CaseInsensitive))
+            isExact = true;
+        if (isExact) {
+            exact.append(wp.dirPath);
+            continue;
+        }
+        if (q.size() >= 4) {
+            for (const QString &n : wp.names) {
+                if (n.size() >= 4 && (n.contains(q, Qt::CaseInsensitive)
+                                      || q.contains(n, Qt::CaseInsensitive))) {
+                    fuzzy.append(wp.dirPath);
+                    break;
+                }
+            }
+        }
+    }
+    QStringList result = !exact.isEmpty() ? exact : fuzzy;
+    QStringList unique;
+    for (const QString &r : result) {
+        bool dup = false;
+        for (const QString &u : unique) {
+            if (pathKey(u) == pathKey(r)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup)
+            unique.append(r);
+    }
+    return unique;
+}
+
+bool ProjectIndex::includeProjectDirectory(const QString &dirPath,
+                                           const QHash<QString, QString> &openBuffers,
+                                           int maxFilesToAdd)
+{
+    const QString projDir = normalisedAbsolutePath(dirPath);
+    if (projDir.isEmpty() || !QFileInfo(projDir).isDir())
+        return false;
+    const QString rootKey = pathKey(projDir);
+    if (rootKey == pathKey(m_rootPath))
+        return true;
+    for (const QString &r : m_extraRoots) {
+        if (pathKey(r) == rootKey)
+            return true;
+    }
+    if (m_extraRoots.size() >= 12)
+        return false;
+
+    QHash<QString, QString> bufferByKey;
+    for (auto it = openBuffers.constBegin(); it != openBuffers.constEnd(); ++it)
+        bufferByKey.insert(pathKey(normalisedAbsolutePath(it.key())), it.value());
+
+    QStringList collected;
+    std::function<void(const QString &, int)> walk = [&](const QString &d, int depth) {
+        if (depth > 8 || collected.size() >= maxFilesToAdd)
+            return;
+        const QFileInfoList entries = QDir(d).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QFileInfo &info : entries) {
+            if (info.isDir()) {
+                if (!info.isSymLink() && !isSkippedDirName(info.fileName()))
+                    walk(info.absoluteFilePath(), depth + 1);
+                continue;
+            }
+            const QString fn = info.fileName();
+            const QString suffix = fn == QLatin1String("CMakeLists.txt")
+                                       ? QStringLiteral("cmake")
+                                       : info.suffix().toLower();
+            if (fn == QLatin1String("CMakeLists.txt") || suffix == QLatin1String("pro")
+                || (suffix != QLatin1String("txt") && isSourceLikeSuffix(suffix))) {
+                collected.append(info.absoluteFilePath());
+                if (collected.size() >= maxFilesToAdd)
+                    return;
+            }
+        }
+    };
+    walk(projDir, 0);
+
+    const QString dirName = QFileInfo(projDir).fileName();
+    for (const QString &p : collected) {
+        const QString abs = normalisedAbsolutePath(p);
+        const QString key = pathKey(abs);
+        bool diskOk = false;
+        const QString diskText = readDiskUtf8(abs, &diskOk);
+        const QString content = bufferByKey.contains(key) ? bufferByKey.value(key) : diskText;
+        const auto existing = m_indexByKey.constFind(key);
+        if (existing != m_indexByKey.constEnd()) {
+            if (bufferByKey.contains(key)) {
+                IndexedFile &f = m_files[existing.value()];
+                f.content = content;
+                f.fromOpenBuffer = true;
+                f.modifiedBuffer = (content != diskText);
+            }
+            continue;
+        }
+        IndexedFile f;
+        f.absolutePath = abs;
+        f.relativePath = dirName + QLatin1Char('/') + QDir(projDir).relativeFilePath(abs);
+        f.suffix = QFileInfo(abs).fileName() == QLatin1String("CMakeLists.txt")
+                       ? QStringLiteral("cmake")
+                       : QFileInfo(abs).suffix().toLower();
+        f.content = content;
+        f.lastModifiedMs = QFileInfo(abs).lastModified().toMSecsSinceEpoch();
+        f.fromOpenBuffer = bufferByKey.contains(key);
+        f.modifiedBuffer = f.fromOpenBuffer && (content != diskText);
+        m_indexByKey.insert(key, m_files.size());
+        m_files.append(f);
+    }
+    m_extraRoots.append(projDir);
+    m_projectRootCache.clear();
+    reparseMetadata();
+    return !collected.isEmpty();
+}
+
+int ProjectIndex::includeProjectsMentionedIn(const QString &text,
+                                            const QHash<QString, QString> &openBuffers)
+{
+    if (text.isEmpty() || m_workspaceProjects.isEmpty())
+        return 0;
+    int added = 0;
+    for (const WorkspaceProjectInfo &wp : m_workspaceProjects) {
+        if (pathKey(wp.dirPath) == pathKey(m_rootPath))
+            continue;
+        bool already = false;
+        for (const QString &r : m_extraRoots) {
+            if (pathKey(r) == pathKey(wp.dirPath))
+                already = true;
+        }
+        if (already)
+            continue;
+        bool mentioned = false;
+        for (const QString &n : wp.names) {
+            if (n.size() < 3 || n.contains(QLatin1Char(' ')))
+                continue;
+            int pos = 0;
+            while ((pos = text.indexOf(n, pos, Qt::CaseSensitive)) >= 0) {
+                const bool leftOk = pos == 0
+                    || !(text.at(pos - 1).isLetterOrNumber() || text.at(pos - 1) == QLatin1Char('_'));
+                const int end = pos + n.size();
+                const bool rightOk = end >= text.size()
+                    || !(text.at(end).isLetterOrNumber() || text.at(end) == QLatin1Char('_'));
+                if (leftOk && rightOk) {
+                    mentioned = true;
+                    break;
+                }
+                pos = end;
+            }
+            if (mentioned)
+                break;
+        }
+        if (mentioned && includeProjectDirectory(wp.dirPath, openBuffers))
+            ++added;
+    }
+    return added;
+}
+
+QStringList ProjectIndex::findWorkspaceFiles(const QString &fileNameOrStem) const
+{
+    const QString needle = QFileInfo(fileNameOrStem.trimmed()).fileName();
+    const QString needleStem = QFileInfo(needle).completeBaseName();
+    auto matches = [&](const QString &absPath) {
+        const QFileInfo fi(absPath);
+        return fi.fileName().compare(needle, Qt::CaseInsensitive) == 0
+               || (needle.contains(QLatin1Char('.'))
+                   ? fi.completeBaseName().compare(needleStem, Qt::CaseInsensitive) == 0
+                   : fi.completeBaseName().compare(needle, Qt::CaseInsensitive) == 0);
+    };
+
+    QStringList hits;
+    for (const IndexedFile &f : m_files) {
+        if (matches(f.absolutePath) && !hits.contains(f.absolutePath))
+            hits.append(f.absolutePath);
+    }
+
+    QStringList projectDirs;
+    for (const WorkspaceProjectInfo &wp : m_workspaceProjects)
+        projectDirs.append(wp.dirPath);
+    if (projectDirs.isEmpty() && !m_workspaceRoot.isEmpty())
+        projectDirs.append(m_workspaceRoot);
+
+    for (const QString &baseDir : projectDirs) {
+        int visited = 0;
+        std::function<void(const QString &, int)> walk = [&](const QString &d, int depth) {
+            if (depth > 5 || visited >= 4000)
+                return;
+            const QFileInfoList entries = QDir(d).entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+            for (const QFileInfo &info : entries) {
+                if (++visited >= 4000)
+                    return;
+                if (info.isDir()) {
+                    if (!info.isSymLink() && !isSkippedDirName(info.fileName()))
+                        walk(info.absoluteFilePath(), depth + 1);
+                    continue;
+                }
+                if (matches(info.absoluteFilePath())) {
+                    const QString abs = normalisedAbsolutePath(info.absoluteFilePath());
+                    if (!hits.contains(abs))
+                        hits.append(abs);
+                }
+            }
+        };
+        walk(baseDir, 0);
+    }
+    hits.sort();
+    return hits;
+}
+
 ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
                                          int cursorLine,
                                          const QString &focusText,
@@ -1383,8 +1777,16 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
 {
     ContextBundle bundle;
     const IndexedFile *own = fileForPath(currentFilePath);
-    if (!own)
-        return bundle;
+    IndexedFile fallbackOwn;
+    if (!own) {
+        // Current file not indexed yet: never return an empty context bundle.
+        fallbackOwn.absolutePath = normalisedAbsolutePath(currentFilePath);
+        fallbackOwn.relativePath = QFileInfo(currentFilePath).fileName();
+        fallbackOwn.suffix = QFileInfo(currentFilePath).suffix().toLower();
+        bool ok = false;
+        fallbackOwn.content = readDiskUtf8(fallbackOwn.absolutePath, &ok);
+        own = &fallbackOwn;
+    }
 
     QString text;
     auto section = [&](const QString &block) {
@@ -1394,38 +1796,43 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
             text += block.left(qMax(0, maxTotalChars - text.size() - 160))
                     + QStringLiteral("\n...[context budget reached; unshown files/lines are NOT attached]...\n");
     };
-    auto attachExcerpt = [&](const IndexedFile &f, int startLine, int maxLines, int maxChars) -> bool {
-        int a = 1;
-        int b = 1;
-        const QString body = numberedExcerpt(f, startLine, maxLines, maxChars, &a, &b);
-        const QString block
-            = QStringLiteral("ATTACHED_FILE path=\"%1\" (lines %2-%3 of %4%5)\n%6--- END FILE %1 ---\n\n")
-                  .arg(f.relativePath)
-                  .arg(a)
-                  .arg(b)
-                  .arg(f.content.split(QLatin1Char('\n')).size())
-                  .arg(f.fromOpenBuffer ? (f.modifiedBuffer ? QStringLiteral(", unsaved Qt Creator buffer")
-                                                           : QStringLiteral(", open buffer"))
-                                        : QStringLiteral(""))
-                  .arg(body);
-        if (text.size() + block.size() > maxTotalChars)
-            return false;
-        text += block;
-        bundle.attachedFiles.insert(pathKey(f.absolutePath));
-        bundle.shownRanges[pathKey(f.absolutePath)].append(qMakePair(a, b));
-        return true;
-    };
-
     // Header / scope truth.
+    QString projectLabel;
+    for (const WorkspaceProjectInfo &wp : m_workspaceProjects) {
+        if (pathKey(wp.dirPath) == pathKey(m_rootPath)) {
+            projectLabel = wp.dirName + QStringLiteral(" [") + wp.names.join(QStringLiteral(", ")) + QLatin1Char(']');
+            break;
+        }
+    }
+    if (projectLabel.isEmpty())
+        projectLabel = QFileInfo(m_rootPath).fileName();
     QString header = QStringLiteral(
                          "=== VERIFIED PROJECT CONTEXT (ground truth from real files; never guess) ===\n"
-                         "Project root: %1%2\n"
-                         "Current file: %3\n"
-                         "Rule: model operations may ONLY target ATTACHED_FILE relative paths and ONLY line numbers "
-                         "inside the explicitly shown line ranges. Otherwise return need_context JSON.\n")
-                         .arg(m_rootPath,
-                              m_rootIsFallback ? QStringLiteral(" [FALLBACK: no CMakeLists.txt/.pro/.git found; root is only current directory]") : QString(),
+                         "Project name: %1\n"
+                         "Project root: %2%3\n"
+                         "Current file: %4\n")
+                         .arg(projectLabel, m_rootPath,
+                              m_rootIsFallback ? QStringLiteral(" [FALLBACK: current directory only]") : QString(),
                               own->relativePath);
+    if (structuredEdit) {
+        header += QStringLiteral(
+            "Rule: model operations may ONLY target ATTACHED_FILE relative paths and ONLY line numbers "
+            "inside the explicitly shown line ranges. Otherwise return need_context JSON.\n");
+    } else {
+        header += QStringLiteral(
+            "These are verified facts from real files. Use ONLY ui-> names listed under CONFIRMED ui_file, "
+            "and use member/function names listed here or visible around <cursor>.\n");
+    }
+    if (!m_workspaceRoot.isEmpty() && !m_workspaceProjects.isEmpty()) {
+        header += QStringLiteral("Workspace sibling projects under %1 (folder name [CMake project/target names]):\n  ")
+                      .arg(m_workspaceRoot);
+        QStringList items;
+        for (const WorkspaceProjectInfo &wp : m_workspaceProjects) {
+            items.append(wp.dirName + QLatin1Char('[') + wp.names.mid(0, 4).join(QStringLiteral(",")) + QLatin1Char(']'));
+        }
+        header += items.join(QStringLiteral(", ")).left(1600) + QLatin1Char('\n');
+    }
+    header += QLatin1Char('\n');
 
     if (m_skippedByCap > 0) {
         bundle.missingNotes.append(
@@ -1564,7 +1971,7 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
             relevantClasses.insert(id);
     }
     // Include classes of other attached/hint files later; cap list.
-    int classBudget = 8;
+    int classBudget = 4;
     for (const QString &cls : relevantClasses) {
         if (classBudget-- <= 0)
             break;
@@ -1573,7 +1980,7 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
         symbolsSection += QStringLiteral("Class %1 (header %2, bases: %3):\n")
                               .arg(cls, m_classHeaders.value(cls, QStringLiteral("?")),
                                    m_classBases.value(cls).join(QStringLiteral(", ")));
-        const QStringList sigs = classMemberSignatures(cls, 35);
+        const QStringList sigs = classMemberSignatures(cls, 25);
         for (const QString &s : sigs)
             symbolsSection += QStringLiteral("  %1\n").arg(s);
         // Show which methods have a definition in indexed sources.
@@ -1624,19 +2031,10 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
     } else {
         curStart = qMax(1, cursorLine - (structuredEdit ? 30 : 20));
     }
+    // CORE SOURCE EXCERPTS FIRST (current window, paired .h/.cpp, auto-found hint files, related files).
+    // Budget goes to real source code before symbol summaries so cross-file code is never starved.
     section(header);
-    if (!attachExcerpt(*own,
-                       curStart,
-                       curSpan,
-                       structuredEdit ? qMax(maxCharsPerFile, 14000)
-                                      : qMax(maxCharsPerFile / 2, 3500))) {
-        attachExcerpt(*own, qMax(1, cursorLine - 5), 11, 2000);
-    }
     section(uiSection);
-    section(buildSection);
-    section(symbolsSection);
-    section(exportsSection);
-    section(refsSection);
 
     const QStringList localUnresolved = unresolvedLocalIncludes(own->absolutePath, own->content);
     if (!localUnresolved.isEmpty()) {
@@ -1647,56 +2045,90 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
         section(note);
     }
 
-    // Explicit user / retry hint files come first and get larger excerpts (or focus windows).
-    QSet<QString> attachedHintKeys;
+    QSet<QString> attachedKeys;
+    attachedKeys.insert(pathKey(own->absolutePath));
+
+    auto attachCoreExcerpt = [&](const IndexedFile &f, int startLine, int maxLines, int maxChars) -> bool {
+        const QString hk = pathKey(f.absolutePath);
+        int a = 1;
+        int b = 1;
+        const QString body = numberedExcerpt(f, startLine, maxLines, maxChars, &a, &b);
+        const QString block
+            = QStringLiteral("ATTACHED_FILE path=\"%1\" (lines %2-%3 of %4%5)\n%6--- END FILE %1 ---\n\n")
+                  .arg(f.relativePath)
+                  .arg(a)
+                  .arg(b)
+                  .arg(f.content.split(QLatin1Char('\n')).size())
+                  .arg(f.fromOpenBuffer ? (f.modifiedBuffer ? QStringLiteral(", unsaved Qt Creator buffer")
+                                                           : QStringLiteral(", open buffer"))
+                                        : QString())
+                  .arg(body);
+        if (text.size() + block.size() > maxTotalChars)
+            return false;
+        text += block;
+        attachedKeys.insert(hk);
+        bundle.attachedFiles.insert(hk);
+        bundle.shownRanges[hk].append(qMakePair(a, b));
+        return true;
+    };
+
+    if (!attachCoreExcerpt(*own,
+                           curStart,
+                           curSpan,
+                           structuredEdit ? qMax(maxCharsPerFile, 14000)
+                                          : qMax(maxCharsPerFile / 2, 4000))) {
+        attachCoreExcerpt(*own, qMax(1, cursorLine - 5), 11, 2000);
+    }
+
+    // Auto-found hint files (local search results, not user-typed .ui bindings).
     for (const QString &hint : priorityHintPaths) {
         const IndexedFile *hf = fileForPath(hint);
-        if (!hf)
+        if (!hf || attachedKeys.contains(pathKey(hf->absolutePath)))
             continue;
-        const QString hk = pathKey(hf->absolutePath);
-        if (attachedHintKeys.contains(hk) || hf->absolutePath == own->absolutePath)
-            continue;
-        attachedHintKeys.insert(hk);
         int center = cursorLine;
         for (auto it = focusLines.constBegin(); it != focusLines.constEnd(); ++it) {
-            if (pathKey(it.key()) == hk || QFileInfo(hf->absolutePath).fileName() == QFileInfo(it.key()).fileName()) {
+            if (pathKey(it.key()) == pathKey(hf->absolutePath)
+                || QFileInfo(it.key()).fileName().compare(QFileInfo(hf->absolutePath).fileName(), Qt::CaseInsensitive) == 0) {
                 center = it.value();
                 break;
             }
         }
-        const int span = qMax(80, maxCharsPerFile / 60);
-        attachExcerpt(*hf, qMax(1, center - span / 2), span, qMax(maxCharsPerFile * 2, 12000));
+        const int span = qMax(60, maxCharsPerFile / 50);
+        attachCoreExcerpt(*hf, qMax(1, center - span / 3), span, qMax(maxCharsPerFile, 6000));
     }
 
-    // Rank remaining related files for context.
     struct Scored { const IndexedFile *f; int score; };
     QVector<Scored> ranked;
     const QDir ownDir = QFileInfo(own->absolutePath).absoluteDir();
+    const QString ownProjRoot = projectRootFor(own->absolutePath);
     for (const IndexedFile &f : m_files) {
-        if (f.absolutePath == own->absolutePath || attachedHintKeys.contains(pathKey(f.absolutePath)))
+        if (attachedKeys.contains(pathKey(f.absolutePath)))
             continue;
         int score = 0;
+        const bool sameProject = pathKey(projectRootFor(f.absolutePath)) == pathKey(ownProjRoot);
         const QString uiRel = ui ? ui->relativePath : QString();
         if (ui && f.relativePath == uiRel)
-            score += 500;
+            score += 800;
         if (QFileInfo(f.absolutePath).completeBaseName() == QFileInfo(own->absolutePath).completeBaseName())
-            score += 350;
-        if (own->content.contains(f.relativePath) || own->content.contains(QFileInfo(f.absolutePath).fileName()))
-            score += 200;
-        if (f.content.contains(ownRel))
-            score += 150;
-        if (ui && f.suffix == QLatin1String("cpp") && f.content.contains(ui->uiClassName))
-            score += 100;
+            score += 500;
+        if (own->content.contains(QFileInfo(f.absolutePath).fileName()))
+            score += 250;
+        if (f.content.contains(ownRel) && sameProject)
+            score += 120;
+        if (ui && f.suffix == QLatin1String("cpp") && f.content.contains(ui->uiClassName) && sameProject)
+            score += 80;
         if (QFileInfo(f.absolutePath).absolutePath() == ownDir.absolutePath())
-            score += 40;
+            score += 100;
         for (const QString &id : focusIds) {
             if (id.size() >= 4 && f.content.contains(id)) {
-                score += 25;
+                score += sameProject ? 40 : 80;
                 break;
             }
         }
         if (f.suffix == QLatin1String("cmake") || f.suffix == QLatin1String("pro"))
-            score += 15;
+            score += sameProject ? 15 : 0;
+        if (!sameProject)
+            score -= 15;
         if (score > 0)
             ranked.append({&f, score});
     }
@@ -1707,14 +2139,16 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
     });
 
     int added = 0;
+    const int maxCodeFiles = qMax(1, maxFiles);
     for (const Scored &item : ranked) {
-        if (added >= qMax(0, maxFiles))
+        if (added >= maxCodeFiles)
             break;
         const IndexedFile &f = *item.f;
-        // Find a contiguous window centred on the first relevant hit.
+        if (attachedKeys.contains(pathKey(f.absolutePath)))
+            continue;
         int firstHitLine = 1;
         QString anchorToken;
-        if (ui && f.content.contains(ui->uiClassName))
+        if (ui && f.content.contains(ui->uiClassName) && !ui->uiClassName.isEmpty())
             anchorToken = ui->uiClassName;
         else {
             for (const QString &id : focusIds) {
@@ -1733,30 +2167,19 @@ ContextBundle ProjectIndex::buildContext(const QString &currentFilePath,
                 }
             }
         }
-        int a = 1;
-        int b = 1;
-        const QString body = numberedExcerpt(f,
-                                             qMax(1, firstHitLine - 10),
-                                             qMax(25, maxCharsPerFile / 50),
-                                             maxCharsPerFile,
-                                             &a,
-                                             &b);
-        const QString block = QStringLiteral("ATTACHED_FILE path=\"%1\" (lines %2-%3 of %4)\n%5--- END FILE %6 ---\n\n")
-                                  .arg(f.relativePath)
-                                  .arg(a)
-                                  .arg(b)
-                                  .arg(f.content.split(QLatin1Char('\n')).size())
-                                  .arg(body)
-                                  .arg(f.relativePath);
-        if (text.size() + block.size() <= maxTotalChars) {
-            text += block;
-            bundle.attachedFiles.insert(pathKey(f.absolutePath));
-            bundle.shownRanges[pathKey(f.absolutePath)].append(qMakePair(a, b));
+        const int perFileCap = structuredEdit ? qMax(maxCharsPerFile, 8000)
+                                              : qMax(maxCharsPerFile / 2, 3200);
+        if (attachCoreExcerpt(f, qMax(1, firstHitLine - 10),
+                              qMax(25, perFileCap / 50), perFileCap))
             ++added;
-        } else {
-            break;
-        }
+        // Never 'break' on one oversized file: smaller related files may still fit.
     }
+
+    // Summaries fill remaining budget AFTER real source excerpts are attached.
+    section(symbolsSection);
+    section(buildSection);
+    section(exportsSection);
+    section(refsSection);
 
     if (!bundle.missingNotes.isEmpty()) {
         const QString tail = QStringLiteral("\n=== KNOWN CONTEXT GAPS (resolve or ask; NEVER guess around them) ===\n- ")

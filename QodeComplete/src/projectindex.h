@@ -60,6 +60,7 @@ struct BuildTargetInfo
 {
     QString name;
     QString buildSystem; // CMake or qmake
+    QString manifestDirAbs;
     QString manifestRelativePath;
     QStringList files; // relative paths resolved against the index where possible
     QStringList linkLibraries;
@@ -74,6 +75,13 @@ struct IndexedFile
     bool fromOpenBuffer = false;
     bool modifiedBuffer = false;
     qint64 lastModifiedMs = 0;
+};
+
+struct WorkspaceProjectInfo
+{
+    QString dirPath; // normalised absolute project directory (e.g. D:/QT_work/Modbusserver)
+    QString dirName; // folder name (e.g. Modbusserver)
+    QStringList names; // dirName + CMake project() names + target names + qmake TARGET
 };
 
 // Everything handed to the model for one request. Only files in attachedFiles and
@@ -148,6 +156,19 @@ public:
 
     static bool extractUiComponentNames(const QString &xml, QSet<QString> *names);
 
+    // Workspace awareness (e.g. D:/QT_work holding sibling Qt projects).
+    QString workspaceRoot() const { return m_workspaceRoot; }
+    QVector<WorkspaceProjectInfo> workspaceProjects() const { return m_workspaceProjects; }
+    QString projectRootFor(const QString &filePath) const;
+    QStringList findProjectDirs(const QString &nameOrPath) const;
+    bool includeProjectDirectory(const QString &dirPath,
+                                 const QHash<QString, QString> &openBuffers = {},
+                                 int maxFilesToAdd = 250);
+    int includeProjectsMentionedIn(const QString &text,
+                                  const QHash<QString, QString> &openBuffers = {});
+    QStringList findWorkspaceFiles(const QString &fileNameOrStem) const;
+    QString headerForClass(const QString &className) const { return m_classHeaders.value(className); }
+
 private:
     int scoreUiCandidate(const QString &filePath, const UiFileInfo &ui) const;
     QStringList pairedContents(const QString &filePath) const;
@@ -166,6 +187,13 @@ private:
     QStringList m_qmlExports;
     QSet<QString> m_explicitUiHintKeys;
     int m_skippedByCap = 0;
+    QString m_workspaceRoot;
+    QVector<WorkspaceProjectInfo> m_workspaceProjects;
+    QStringList m_extraRoots;
+    mutable QHash<QString, QString> m_projectRootCache;
+
+    void reparseMetadata();
+    void scanWorkspaceProjects();
 };
 
 } // namespace QodeComplete

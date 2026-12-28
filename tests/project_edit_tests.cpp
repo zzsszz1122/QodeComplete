@@ -245,6 +245,8 @@ class ProjectEditTests : public QObject
 private slots:
     void uiSymbolsExportsAndReferences();
     void fileUrlPathsResolveToIndexKeys();
+    void workspaceProjectDiscoveryByCmakeName();
+    void contextBudgetAttachesSourcesBeforeSummaries();
     void midLineBridgeDeduplicatesSurroundings();
     void unsavedBufferOverridesDisk();
     void ambiguousUiNeverGuesses();
@@ -307,6 +309,104 @@ void ProjectEditTests::midLineBridgeDeduplicatesSurroundings()
     const QString b5 = bridgeMidLineCompletion(
         QStringLiteral("<QSerialPortInfo>\nui->portle->setText(\"x\");"), left, right);
     QCOMPARE(left + b5 + right, QStringLiteral("    QList<QSerialPortInfo>port=info.availablePorts();"));
+}
+
+void ProjectEditTests::workspaceProjectDiscoveryByCmakeName()
+{
+    QTemporaryDir ws;
+    QVERIFY(ws.isValid());
+    const QString wsRoot = ws.path();
+
+    const auto createProj = [](const QString &dirPath, const QString &cmakeName, const QString &target,
+                               const QString &widgetName, const QString &methodName) {
+        QDir().mkpath(dirPath);
+        const QString cm = QStringLiteral("cmake_minimum_required(VERSION 3.21)\nproject(")
+                           + cmakeName + QStringLiteral(" LANGUAGES CXX)\nadd_executable(")
+                           + target + QStringLiteral(" mainwindow.cpp mainwindow.h mainwindow.ui)\n");
+        writeUtf8(dirPath + QStringLiteral("/CMakeLists.txt"), cm);
+        writeUtf8(dirPath + QStringLiteral("/mainwindow.h"),
+                  QStringLiteral("class QMainWindow;\nnamespace Ui { class MainWindow; }\nclass MainWindow {\npublic:/n    void %1();\nprivate:/n    Ui::MainWindow *ui;\n};\n")
+                      .arg(methodName));
+        writeUtf8(dirPath + QStringLiteral("/mainwindow.cpp"),
+                  QStringLiteral("#include \"ui_mainwindow.h\"\nvoid MainWindow::%1() { ui->%2->setEnabled(true); }\n")
+                      .arg(methodName, widgetName));
+        writeUtf8(dirPath + QStringLiteral("/mainwindow.ui"),
+                  QStringLiteral("<ui><class>MainWindow</class><widget class=\"QMainWindow\" name=\"MainWindow\">"
+                                 "<widget class=\"QLineEdit\" name=\"%1\"/>"
+                                 "<widget class=\"QPushButton\" name=\"%2\"/></widget></ui>")
+                      .arg(widgetName, methodName));
+    };
+
+    const QString masterDir = wsRoot + QStringLiteral("/Modbusclient");
+    // Folder name Modbusserver differs from CMake project() name ModbusSlave (mirrors D:/QT_work/Modbusserver).
+    const QString slaveDir = wsRoot + QStringLiteral("/Modbusserver");
+    const QString clientDir = wsRoot + QStringLiteral("/client");
+
+    createProj(masterDir, QStringLiteral("Modbusclient"), QStringLiteral("Modbusclient"),
+               QStringLiteral("timeoutle"), QStringLiteral("readRegisters"));
+    createProj(slaveDir, QStringLiteral("ModbusSlave"), QStringLiteral("ModbusSlave"),
+               QStringLiteral("btnStart"), QStringLiteral("startSlave"));
+    createProj(clientDir, QStringLiteral("client"), QStringLiteral("client"),
+               QStringLiteral("recvtext"), QStringLiteral("doRecv"));
+
+    const QString masterCpp = masterDir + QStringLiteral("/mainwindow.cpp");
+    ProjectIndex index;
+    QVERIFY(index.build(masterCpp, {}, {}));
+
+    // Project root is the project's own directory, workspace root is D:/QT_work equivalent.
+    QCOMPARE(index.rootPath(), ProjectIndex::normalisedAbsolutePath(masterDir));
+    QCOMPARE(index.workspaceRoot(), ProjectIndex::normalisedAbsolutePath(wsRoot));
+
+    // Binding uses ONLY own project's .ui even though sibling projects also have MainWindow/mainwindow.ui.
+    const UiFileInfo *bound = index.uiForFile(masterCpp);
+    QVERIFY(bound != nullptr);
+    QVERIFY(bound->componentNames().contains(QStringLiteral("timeoutle")));
+    QVERIFY(!bound->componentNames().contains(QStringLiteral("recvtext")));
+    QVERIFY(!bound->componentNames().contains(QStringLiteral("btnStart")));
+
+    // Find project by CMake project() name ModbusSlave (folder is Modbusserver).
+    const QStringList byCMakeName = index.findProjectDirs(QStringLiteral("ModbusSlave"));
+    QCOMPARE(byCMakeName.size(), 1);
+    QCOMPARE(byCMakeName.first(), ProjectIndex::normalisedAbsolutePath(slaveDir));
+    QVERIFY(!index.findProjectDirs(QStringLiteral("client")).isEmpty());
+
+    // Initially sibling sources are not loaded until mentioned or needed.
+    QVERIFY(index.fileForPath(slaveDir + QStringLiteral("/mainwindow.cpp")) == nullptr);
+    const int added = index.includeProjectsMentionedIn(
+        QStringLiteral("请参考 ModbusSlave 工程的 startSlave 实现方式"), {});
+    QVERIFY(added >= 1);
+    QVERIFY(index.fileForPath(slaveDir + QStringLiteral("/mainwindow.cpp")) != nullptr);
+    QVERIFY(!index.referenceLocations(QStringLiteral("startSlave"), 5).isEmpty());
+
+    // Sibling .ui still never binds or competes with current project's .ui after loading.
+    const UiFileInfo *boundAfter = index.uiForFile(masterCpp);
+    QVERIFY(boundAfter != nullptr);
+    QCOMPARE(boundAfter->absolutePath, bound->absolutePath);
+
+    // Context bundle contains cross-project ATTACHED_FILE source excerpts.
+    ContextBundle bundle = index.buildContext(masterCpp, 2, QStringLiteral("startSlave"), false, 0, 0,
+                                              32000, 12, 5000);
+    QVERIFY(!bundle.text.isEmpty());
+    QVERIFY(bundle.text.contains(QStringLiteral("ATTACHED_FILE")));
+}
+
+void ProjectEditTests::contextBudgetAttachesSourcesBeforeSummaries()
+{
+    Fixture fx;
+    QVERIFY(fx.build());
+    ProjectIndex index;
+    QVERIFY(index.build(fx.mainCpp, {}, {}));
+
+    const ContextBundle bundle = index.buildContext(fx.mainCpp, 5, QStringLiteral("portle linkbt"), false,
+                                                    0, 0, 14000, 12, 5000);
+    QVERIFY(!bundle.text.isEmpty());
+    // Inline context must NOT contain structured-edit need_context bait.
+    QVERIFY(!bundle.text.contains(QStringLiteral("Otherwise return need_context JSON")));
+    QVERIFY(bundle.text.contains(QStringLiteral("ATTACHED_FILE")));
+    // Current file + bound .ui + paired header / other project source files attached.
+    QVERIFY(bundle.attachedFiles.size() >= 2);
+    QVERIFY(bundle.attachedFiles.contains(ProjectIndex::pathKey(fx.mainCpp)));
+    QVERIFY(!bundle.shownRanges.isEmpty());
 }
 
 void ProjectEditTests::uiSymbolsExportsAndReferences()

@@ -149,7 +149,8 @@ private:
                               const QStringList &priorityHints,
                               const QHash<QString, int> &focusLines,
                               int retryCount,
-                              bool manualTrigger);
+                              bool manualTrigger,
+                              int positionOverride = -1);
     void processStructuredReply(TextEditor::TextEditorWidget *editor,
                                 const RunningRequest &running,
                                 const QString &text);

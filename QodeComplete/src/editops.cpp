@@ -915,10 +915,9 @@ QString inlineIntegrityPromptSuffix()
         "- Widget/member examples inside user prompt rules (such as sample ui->recvtext or sample variable names) are "
         "ILLUSTRATIVE EXAMPLES ONLY, never ground truth: never copy an example widget or variable name unless it is "
         "explicitly listed in the CONFIRMED ui_file list, declared in the code, or visible in VERIFIED PROJECT CONTEXT.\n"
-        "- In connect(..., &Class::member), Class::member must already exist in the verified class member list.\n"
-        "- EXCEPTION to any raw-code-only formatting rule: if a needed symbol, .ui binding or cross-file relationship is missing, "
-        "ambiguous or unresolved in VERIFIED PROJECT CONTEXT, do NOT guess and do NOT insert placeholder code. Instead output ONLY:\n"
-        "{\"status\":\"need_context\",\"missing\":[\"exact missing item\"],\"question\":\"concise question to confirm with the user\"}");
+        "- In connect(..., &Class::member), prefer members in the verified class member list (never invent slot/member names).\n"
+        "- OUTPUT FORMAT: output ONLY raw C++ code to insert at <cursor>. No JSON, no markdown fences, no explanation.\n"
+        "- If unsure or a needed symbol is missing from context, output an EMPTY string (nothing) rather than guessing a name. Never output JSON.");
 }
 
 QString recommendedInlineSystemPrompt()
