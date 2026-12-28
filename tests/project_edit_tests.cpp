@@ -363,6 +363,7 @@ void ProjectEditTests::workspaceProjectDiscoveryByCmakeName()
     QVERIFY(bound->componentNames().contains(QStringLiteral("timeoutle")));
     QVERIFY(!bound->componentNames().contains(QStringLiteral("recvtext")));
     QVERIFY(!bound->componentNames().contains(QStringLiteral("btnStart")));
+    const QString boundPathBefore = bound->absolutePath;
 
     // Find project by CMake project() name ModbusSlave (folder is Modbusserver).
     const QStringList byCMakeName = index.findProjectDirs(QStringLiteral("ModbusSlave"));
@@ -381,7 +382,7 @@ void ProjectEditTests::workspaceProjectDiscoveryByCmakeName()
     // Sibling .ui still never binds or competes with current project's .ui after loading.
     const UiFileInfo *boundAfter = index.uiForFile(masterCpp);
     QVERIFY(boundAfter != nullptr);
-    QCOMPARE(boundAfter->absolutePath, bound->absolutePath);
+    QCOMPARE(boundAfter->absolutePath, boundPathBefore);
 
     // Context bundle contains cross-project ATTACHED_FILE source excerpts.
     ContextBundle bundle = index.buildContext(masterCpp, 2, QStringLiteral("startSlave"), false, 0, 0,

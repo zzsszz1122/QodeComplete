@@ -42,9 +42,16 @@ jobs:
           $buildOut | ForEach-Object { Write-Output $_ }
           if ($LASTEXITCODE -ne 0) { throw "Core tests build failed" }
           $env:Path = "$env:RUNNER_TEMP\Qt\6.8.3\msvc2022_64\bin;$env:Path"
-          $testOut = ctest --test-dir "$env:RUNNER_TEMP\core-tests-build" --output-on-failure -V 2>&1
-          $testOut | ForEach-Object { Write-Output $_ }
-          if ($LASTEXITCODE -ne 0) { throw "Core unit tests failed" }
+          $testExe = "$env:RUNNER_TEMP\core-tests-build\qodecomplete_core_tests.exe"
+          $resFile = "$env:RUNNER_TEMP\core-tests-result.txt"
+          $stdoutFile = "$env:RUNNER_TEMP\core-tests-stdout.txt"
+          $stderrFile = "$env:RUNNER_TEMP\core-tests-stderr.txt"
+          $p = Start-Process -FilePath $testExe -ArgumentList @('-v2', '-o', "$resFile,txt") -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+          Write-Output "QTTEST_EXIT_CODE=$($p.ExitCode)"
+          if (Test-Path $resFile) { Get-Content $resFile | Write-Output }
+          if (Test-Path $stdoutFile) { Get-Content $stdoutFile | Write-Output }
+          if (Test-Path $stderrFile) { Get-Content $stderrFile | Write-Output }
+          if ($p.ExitCode -ne 0) { throw "Core unit tests failed with exit code $($p.ExitCode)" }
 
       - name: Download Qt Creator 21.0.0 source
         run: |
