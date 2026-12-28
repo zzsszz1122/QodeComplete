@@ -325,7 +325,7 @@ void ProjectEditTests::workspaceProjectDiscoveryByCmakeName()
                            + target + QStringLiteral(" mainwindow.cpp mainwindow.h mainwindow.ui)\n");
         writeUtf8(dirPath + QStringLiteral("/CMakeLists.txt"), cm);
         writeUtf8(dirPath + QStringLiteral("/mainwindow.h"),
-                  QStringLiteral("class QMainWindow;\nnamespace Ui { class MainWindow; }\nclass MainWindow {\npublic:/n    void %1();\nprivate:/n    Ui::MainWindow *ui;\n};\n")
+                  QStringLiteral("class QMainWindow;\nnamespace Ui { class MainWindow; }\nclass MainWindow {\npublic:\n    void %1();\nprivate:\n    Ui::MainWindow *ui;\n};\n")
                       .arg(methodName));
         writeUtf8(dirPath + QStringLiteral("/mainwindow.cpp"),
                   QStringLiteral("#include \"ui_mainwindow.h\"\nvoid MainWindow::%1() { ui->%2->setEnabled(true); }\n")

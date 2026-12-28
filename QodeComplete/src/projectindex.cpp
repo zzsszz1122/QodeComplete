@@ -295,8 +295,8 @@ const IndexedFile *ProjectIndex::fileForPath(const QString &path) const
     if (it != m_indexByKey.constEnd())
         return &m_files.at(it.value());
     // Unique basename fallback (e.g. hint given as "mainwindow.ui").
-    const QString base = QFileInfo(path).fileName();
-    if (!base.contains(QLatin1Char('/')) && !base.contains(QLatin1Char('\\'))) {
+    const QString base = QFileInfo(local).fileName();
+    if (!local.contains(QLatin1Char('/')) && !local.contains(QLatin1Char('\\'))) {
         const IndexedFile *hit = nullptr;
         for (const IndexedFile &f : m_files) {
             if (QFileInfo(f.absolutePath).fileName().compare(base, Qt::CaseInsensitive) == 0) {
