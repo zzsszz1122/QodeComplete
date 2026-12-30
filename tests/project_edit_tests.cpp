@@ -840,7 +840,7 @@ void ProjectEditTests::providerBottomLeftPlacementAndPlusShift()
     p2.baseUrl = QStringLiteral("https://api.deepseek.com/v1/");
     p2.apiKey = QStringLiteral("sk-ds");
     p2.model = QStringLiteral("deepseek-chat");
-    QVERIFY(store.upsertProfile(p2));
+    QVERIFY(!store.upsertProfile(p2).isEmpty());
     QCOMPARE(store.profiles().size(), 2);
     QCOMPARE(store.firstFreeSlot(), 2); // "+" shifted to slot 2 (top-left)
     const int dsSlot = store.slotForId(store.profiles().at(1).id);
@@ -854,7 +854,7 @@ void ProjectEditTests::providerBottomLeftPlacementAndPlusShift()
         p.name = QStringLiteral("Provider%1").arg(i);
         p.baseUrl = QStringLiteral("http://192.168.1.%1:8000/v1").arg(i);
         p.model = QStringLiteral("model-%1").arg(i);
-        QVERIFY(store.upsertProfile(p));
+        QVERIFY(!store.upsertProfile(p).isEmpty());
     }
     QCOMPARE(store.profiles().size(), 9);
     QCOMPARE(store.firstFreeSlot(), 9); // 3x3 full, "+" moved to 10th cell
@@ -927,7 +927,7 @@ void ProjectEditTests::providerIndependentEditDeleteAndRoundTrip()
     second.apiStyle = 1; // Responses
     second.thinkingMode = 0;
     second.reasoningEffort = 2;
-    QVERIFY(store.upsertProfile(second));
+    QVERIFY(!store.upsertProfile(second).isEmpty());
 
     // Adding a second profile never mutates the first profile.
     QCOMPARE(store.profiles().at(0), originalFirst);
@@ -947,7 +947,7 @@ void ProjectEditTests::providerIndependentEditDeleteAndRoundTrip()
     edited.name = QStringLiteral("Backup-Edited");
     edited.apiKey = QStringLiteral("key-backup-rotated");
     const int slotBefore = store.slotForId(secondId);
-    QVERIFY(store.upsertProfile(edited));
+    QVERIFY(!store.upsertProfile(edited).isEmpty());
     QCOMPARE(store.slotForId(secondId), slotBefore);
     QCOMPARE(store.profileById(secondId)->name, QStringLiteral("Backup-Edited"));
     QCOMPARE(store.profileById(secondId)->apiKey, QStringLiteral("key-backup-rotated"));
