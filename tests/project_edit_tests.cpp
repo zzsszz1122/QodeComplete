@@ -980,7 +980,7 @@ void ProjectEditTests::providerValidationAndSelectionParsing()
     bad.baseUrl = QStringLiteral("not-a-url");
     bad.model = QString();
     bad.extraHeadersJson = QStringLiteral("{broken");
-    QVERIFY(!store.upsertProfile(bad));
+    QVERIFY(store.upsertProfile(bad).isEmpty());
     QVERIFY(bad.missingRequiredFields().size() >= 3);
     QCOMPARE(store.profiles().size(), 0);
 
