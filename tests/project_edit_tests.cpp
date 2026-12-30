@@ -3,6 +3,7 @@
 
 #include "editops.h"
 #include "projectindex.h"
+#include "providerprofiles.h"
 
 #include <QDir>
 #include <QFile>
@@ -254,6 +255,11 @@ private slots:
     void visibilityAndOverlapAreEnforced();
     void crossFileReferenceConsistency();
     void modelReplyParsingNeverLeaksBrokenJson();
+    void providerLegacyMigrationPreservesExistingConfig();
+    void providerBottomLeftPlacementAndPlusShift();
+    void providerNineGridExpansionKeepsExistingSlotsFixed();
+    void providerIndependentEditDeleteAndRoundTrip();
+    void providerValidationAndSelectionParsing();
 };
 
 void ProjectEditTests::fileUrlPathsResolveToIndexKeys()
@@ -748,6 +754,241 @@ void ProjectEditTests::modelReplyParsingNeverLeaksBrokenJson()
     QVERIFY(ready.operations.at(0).insertAfter);
     QCOMPARE(ready.operations.at(1).endLine, 7);
     QCOMPARE(ready.operations.at(1).expected, QStringLiteral("o1\no2"));
+}
+
+void ProjectEditTests::providerLegacyMigrationPreservesExistingConfig()
+{
+    QVariantMap legacy;
+    legacy.insert(QStringLiteral("suggestedName"), QStringLiteral("maas-api.antdigital.com"));
+    legacy.insert(QStringLiteral("apiStyle"), QStringLiteral("Chat Completions"));
+    legacy.insert(QStringLiteral("baseUrl"), QStringLiteral("https://maas-api.antdigital.com/v1"));
+    legacy.insert(QStringLiteral("apiKey"), QStringLiteral("sk-secret-legacy-123456"));
+    legacy.insert(QStringLiteral("model"), QStringLiteral("deepseek-v4.1-flash-1214"));
+    legacy.insert(QStringLiteral("extraHeadersJson"), QStringLiteral("{\"X-Tenant\":\"team-a\"}"));
+    legacy.insert(QStringLiteral("thinkingMode"), 1);
+    legacy.insert(QStringLiteral("reasoningEffort"), 1);
+
+    ProviderProfilesStore store;
+    QVERIFY(store.migrateAndLoad(QByteArray(), legacy));
+    QCOMPARE(store.profiles().size(), 1);
+    QCOMPARE(store.gridColumnCount(), 3); // initial 3x3 = 9 grid
+
+    // First supplier sits at bottom-left slot 0 = grid (row 2, col 0).
+    QCOMPARE(store.indexAtSlot(0), 0);
+    int r = -1, c = -1;
+    ProviderProfilesStore::slotToGridPos(0, &r, &c);
+    QCOMPARE(r, 2);
+    QCOMPARE(c, 0);
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(2, 0), 0);
+
+    // Existing config is active after migration, and Key was imported verbatim.
+    const ProviderProfile p0 = store.profiles().at(0);
+    QVERIFY(store.activeIndex() == 0);
+    QCOMPARE(store.activeId(), p0.id);
+    QCOMPARE(p0.name, QStringLiteral("maas-api.antdigital.com"));
+    QCOMPARE(p0.apiStyle, 0);
+    QCOMPARE(p0.baseUrl, QStringLiteral("https://maas-api.antdigital.com/v1"));
+    QCOMPARE(p0.apiKey, QStringLiteral("sk-secret-legacy-123456"));
+    QCOMPARE(p0.model, QStringLiteral("deepseek-v4.1-flash-1214"));
+    QCOMPARE(p0.extraHeadersJson, QStringLiteral("{\"X-Tenant\":\"team-a\"}"));
+    QCOMPARE(p0.reasoningEffort, 1);
+
+    // Simulate restart: round-trip through persisted JSON restores active id & key.
+    ProviderProfilesStore restored;
+    QVERIFY(restored.migrateAndLoad(store.toJson(), legacy));
+    QCOMPARE(restored.profiles().size(), 1);
+    QCOMPARE(restored.activeId(), p0.id);
+    QCOMPARE(restored.profiles().at(0), p0);
+
+    // After user deletes the migrated supplier, restarting must NOT re-import INI legacy.
+    QVERIFY(restored.removeProfileByIndex(0));
+    QCOMPARE(restored.profiles().size(), 0);
+    QCOMPARE(restored.activeId(), QString());
+    ProviderProfilesStore afterDeleteRestart;
+    QVERIFY(afterDeleteRestart.migrateAndLoad(restored.toJson(), legacy));
+    QCOMPARE(afterDeleteRestart.profiles().size(), 0);
+    QVERIFY(afterDeleteRestart.indexAtSlot(0) == -1); // "+" is now at slot 0 again
+
+    // INI helper mapping handles integer and string ApiStyle values.
+    const QVariantMap mapped = readLegacyFieldsFromIniKeys([](const QString &key) -> QVariant {
+        if (key.endsWith(QStringLiteral("ApiStyle")))
+            return 1;
+        if (key.endsWith(QStringLiteral("BaseUrl")))
+            return QStringLiteral("https://api.deepseek.com/v1");
+        return QVariant();
+    });
+    QCOMPARE(mapped.value(QStringLiteral("apiStyle")).toInt(), 1);
+    QCOMPARE(mapped.value(QStringLiteral("suggestedName")).toString(), QStringLiteral("api.deepseek.com"));
+}
+
+void ProjectEditTests::providerBottomLeftPlacementAndPlusShift()
+{
+    // Coordinate math: column-major, bottom-to-top, left-to-right, 3 rows.
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(2, 0), 0); // bottom-left
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(1, 0), 1);
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(0, 0), 2); // top-left
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(2, 1), 3); // bottom of 2nd col
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(0, 2), 8); // top-right of 3x3
+
+    ProviderProfilesStore store;
+    QVERIFY(store.migrateAndLoad(QByteArray(), QVariantMap()));
+    QCOMPARE(store.slotForId(store.activeId()), 0);
+    QCOMPARE(store.firstFreeSlot(), 1); // "+" sits directly above first tile
+
+    ProviderProfile p2;
+    p2.name = QStringLiteral("DeepSeek");
+    p2.baseUrl = QStringLiteral("https://api.deepseek.com/v1/");
+    p2.apiKey = QStringLiteral("sk-ds");
+    p2.model = QStringLiteral("deepseek-chat");
+    QVERIFY(store.upsertProfile(p2));
+    QCOMPARE(store.profiles().size(), 2);
+    QCOMPARE(store.firstFreeSlot(), 2); // "+" shifted to slot 2 (top-left)
+    const int dsSlot = store.slotForId(store.profiles().at(1).id);
+    QCOMPARE(dsSlot, 1);
+    QCOMPARE(store.profiles().at(1).baseUrl, QStringLiteral("https://api.deepseek.com/v1")); // trailing slash trimmed
+
+    // "+" advances sequentially through slots 0..8 as tiles fill the 3x3 grid.
+    for (int i = 3; i <= 9; ++i) {
+        QCOMPARE(store.firstFreeSlot(), i - 1);
+        ProviderProfile p;
+        p.name = QStringLiteral("Provider%1").arg(i);
+        p.baseUrl = QStringLiteral("http://192.168.1.%1:8000/v1").arg(i);
+        p.model = QStringLiteral("model-%1").arg(i);
+        QVERIFY(store.upsertProfile(p));
+    }
+    QCOMPARE(store.profiles().size(), 9);
+    QCOMPARE(store.firstFreeSlot(), 9); // 3x3 full, "+" moved to 10th cell
+    QCOMPARE(store.gridColumnCount(), 4); // grid expanded to 4 columns (12 cells)
+}
+
+void ProjectEditTests::providerNineGridExpansionKeepsExistingSlotsFixed()
+{
+    ProviderProfilesStore store;
+    QVERIFY(store.migrateAndLoad(QByteArray(), QVariantMap()));
+
+    QList<QString> idsBySlot;
+    for (int i = 0; i < 10; ++i) {
+        ProviderProfile p;
+        p.name = QStringLiteral("P%1").arg(i);
+        p.baseUrl = QStringLiteral("https://p%1.example.com/v1").arg(i);
+        p.model = QStringLiteral("m%1").arg(i);
+        QVERIFY(store.upsertProfile(p, store.firstFreeSlot()));
+        idsBySlot.append(p.id);
+    }
+    QCOMPARE(store.gridColumnCount(), 4);
+    // First 9 providers still occupy original slots 0..8; 10th is slot 9 = (row2, col3).
+    for (int s = 0; s < 10; ++s) {
+        const QString id = idsBySlot.at(s);
+        QCOMPARE(store.idAtSlot(s), id);
+    }
+    int r = -1, c = -1;
+    ProviderProfilesStore::slotToGridPos(9, &r, &c);
+    QCOMPARE(r, 2);
+    QCOMPARE(c, 3);
+
+    // Deleting a middle provider leaves neighbours in place; "+" jumps to freed smallest slot.
+    const QString idSlot2 = idsBySlot.at(2);
+    const QString idSlot5 = idsBySlot.at(5);
+    const int idx5 = store.indexOfId(idSlot5);
+    QVERIFY(store.removeProfileByIndex(idx5));
+    QCOMPARE(store.idAtSlot(2), idSlot2);
+    QCOMPARE(store.idAtSlot(5), QString());
+    QCOMPARE(store.firstFreeSlot(), 5);
+    QCOMPARE(store.idAtSlot(6), idsBySlot.at(6)); // nothing shifted left!
+
+    // Adding a new provider fills the freed slot 5, "+" moves back to 10.
+    ProviderProfile extra;
+    extra.name = QStringLiteral("NewInGap");
+    extra.baseUrl = QStringLiteral("https://gap.example.com/v1");
+    extra.model = QStringLiteral("m-gap");
+    QVERIFY(store.upsertProfile(extra, store.firstFreeSlot()));
+    QCOMPARE(store.indexOfId(extra.id), 9);
+    QCOMPARE(store.idAtSlot(5), extra.id);
+    QCOMPARE(store.firstFreeSlot(), 10);
+}
+
+void ProjectEditTests::providerIndependentEditDeleteAndRoundTrip()
+{
+    ProviderProfilesStore store;
+    QVariantMap legacy;
+    legacy.insert(QStringLiteral("suggestedName"), QStringLiteral("Primary"));
+    legacy.insert(QStringLiteral("baseUrl"), QStringLiteral("https://primary.example.com/v1"));
+    legacy.insert(QStringLiteral("apiKey"), QStringLiteral("key-primary"));
+    legacy.insert(QStringLiteral("model"), QStringLiteral("model-primary"));
+    QVERIFY(store.migrateAndLoad(QByteArray(), legacy));
+    const ProviderProfile originalFirst = store.profiles().at(0);
+
+    ProviderProfile second;
+    second.name = QStringLiteral("Backup");
+    second.baseUrl = QStringLiteral("https://backup.example.com/v1");
+    second.apiKey = QStringLiteral("key-backup");
+    second.model = QStringLiteral("model-backup");
+    second.apiStyle = 1; // Responses
+    second.thinkingMode = 0;
+    second.reasoningEffort = 2;
+    QVERIFY(store.upsertProfile(second));
+
+    // Adding a second profile never mutates the first profile.
+    QCOMPARE(store.profiles().at(0), originalFirst);
+    const QString secondId = store.profiles().at(1).id;
+    QVERIFY(secondId != originalFirst.id);
+
+    // Selecting a tile only changes selection candidate, not activeId, until applied.
+    // Store models activeId explicitly (mirrors "已选中" vs "当前生效").
+    QCOMPARE(store.activeId(), originalFirst.id);
+    store.setActiveId(secondId);
+    QCOMPARE(store.activeId(), secondId);
+    QCOMPARE(store.profileById(secondId)->apiKey, QStringLiteral("key-backup"));
+    QCOMPARE(store.profileById(originalFirst.id)->apiKey, QStringLiteral("key-primary"));
+
+    // Editing preserves slot position and updates only edited fields.
+    ProviderProfile edited = *store.profileById(secondId);
+    edited.name = QStringLiteral("Backup-Edited");
+    edited.apiKey = QStringLiteral("key-backup-rotated");
+    const int slotBefore = store.slotForId(secondId);
+    QVERIFY(store.upsertProfile(edited));
+    QCOMPARE(store.slotForId(secondId), slotBefore);
+    QCOMPARE(store.profileById(secondId)->name, QStringLiteral("Backup-Edited"));
+    QCOMPARE(store.profileById(secondId)->apiKey, QStringLiteral("key-backup-rotated"));
+    // Unchanged profile 0 still intact.
+    QCOMPARE(store.profiles().at(0), originalFirst);
+
+    // Round-trip JSON persistence keeps profiles, slots and activeId.
+    ProviderProfilesStore reloaded;
+    QVERIFY(reloaded.migrateAndLoad(store.toJson(), QVariantMap()));
+    QCOMPARE(reloaded.profiles().size(), 2);
+    QCOMPARE(reloaded.activeId(), secondId);
+    QCOMPARE(reloaded.profiles().at(0), originalFirst);
+    QCOMPARE(reloaded.profileById(secondId)->apiKey, QStringLiteral("key-backup-rotated"));
+
+    // Deleting the currently active profile clears activeId without touching the other.
+    const int secondIndex = reloaded.indexOfId(secondId);
+    ProviderProfile removed;
+    QVERIFY(reloaded.removeProfileByIndex(secondIndex, &removed));
+    QCOMPARE(removed.id, secondId);
+    QCOMPARE(reloaded.activeId(), QString());
+    QCOMPARE(reloaded.profiles().size(), 1);
+    QCOMPARE(reloaded.profiles().at(0), originalFirst);
+}
+
+void ProjectEditTests::providerValidationAndSelectionParsing()
+{
+    ProviderProfilesStore store;
+    ProviderProfile bad;
+    bad.name = QStringLiteral("   ");
+    bad.baseUrl = QStringLiteral("not-a-url");
+    bad.model = QString();
+    bad.extraHeadersJson = QStringLiteral("{broken");
+    QVERIFY(!store.upsertProfile(bad));
+    QVERIFY(bad.missingRequiredFields().size() >= 3);
+    QCOMPARE(store.profiles().size(), 0);
+
+    // Boundary checks for slot mapping.
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(-1, 0), -1);
+    QCOMPARE(ProviderProfilesStore::slotAtGridPos(3, 0), -1);
+    QVERIFY(store.slotAtGridPos(2, 0) == 0);
+    QVERIFY(store.indexAtSlot(-1) == -1);
+    QVERIFY(store.indexAtSlot(999) == -1);
 }
 
 QTEST_APPLESS_MAIN(ProjectEditTests)

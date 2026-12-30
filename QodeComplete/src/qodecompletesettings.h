@@ -7,10 +7,14 @@
 #include <utils/aspects.h>
 
 #include "buttonaspect.h"
+#include "providerprofiles.h"
 
 #include <QHash>
+#include <QPointer>
 
 namespace QodeComplete {
+
+class ProviderGridWidget;
 
 enum class ApiStyle
 {
@@ -36,8 +40,24 @@ ExternalConfig externalConfig();
 
 class Settings : public Utils::AspectContainer
 {
+    Q_OBJECT
+
 public:
     Settings();
+    ~Settings() override;
+
+    // Provider multi-profile store and grid callbacks
+    ProviderProfilesStore &providerStore() { return m_providerStore; }
+    const ProviderProfilesStore &providerStore() const { return m_providerStore; }
+    void applyProfileToCurrentSettings(const ProviderProfile &p, bool persistImmediately);
+    void markProviderStoreDirty();
+    void refreshProviderUiAfterStoreChange();
+    QString selectedProviderId() const;
+
+    void writeSettings() const override;
+    void apply() override;
+    void cancel() override;
+    bool isDirty() const override;
 
     // Connection
     Utils::BoolAspect enabled{this};
@@ -92,6 +112,15 @@ public:
     bool thinkingDisabled() const;
     bool canDisableThinking() const;
     QString reasoningEffortValue() const;
+
+private:
+    void loadProviderStoreFromDisk();
+    void persistProviderStoreNow() const;
+    void writeProviderAspectsNow();
+
+    ProviderProfilesStore m_providerStore;
+    mutable bool m_providerStoreDirty = false;
+    QPointer<ProviderGridWidget> m_providerGrid;
 };
 
 Settings &settings();

@@ -16,6 +16,8 @@ add_executable(qodecomplete_core_tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../QodeComplete/src/projectindex.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../QodeComplete/src/editops.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../QodeComplete/src/editops.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/../QodeComplete/src/providerprofiles.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../QodeComplete/src/providerprofiles.h
 )
 
 target_include_directories(qodecomplete_core_tests PRIVATE

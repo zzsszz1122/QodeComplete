@@ -32,6 +32,10 @@ add_qtc_plugin(QodeComplete
     src/qodecompleteplugin.cpp
     src/qodecompletesettings.h
     src/qodecompletesettings.cpp
+    src/providerprofiles.h
+    src/providerprofiles.cpp
+    src/providerprofilesui.h
+    src/providerprofilesui.cpp
     src/completionengine.h
     src/completionengine.cpp
     src/completioncontroller.h

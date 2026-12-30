@@ -5,13 +5,16 @@
 #include "qodecompletesettings.h"
 
 #include "editops.h"
+#include "providerprofilesui.h"
 
 #include "tr.h"
 
 #include <coreplugin/dialogs/ioptionspage.h>
 #include <coreplugin/icore.h>
 
+#include <utils/guiutils.h>
 #include <utils/layoutbuilder.h>
+#include <utils/qtcsettings.h>
 
 #include <QApplication>
 #include <QDir>
@@ -64,6 +67,7 @@ const char KEY_FAST_CROSS_FILE[] = "FastCrossFile";
 const char KEY_FAST_CROSS_CHARS[] = "FastCrossFileChars";
 const char KEY_CROSS_FILE_CONTEXT[] = "CrossFileContext";
 const char KEY_STRICT_SYMBOLS[] = "StrictSymbolValidation";
+const char KEY_PROVIDER_STORE[] = "QodeComplete/ProvidersJson";
 
 const char STYLE_CHAT[] = "Chat Completions";
 const char STYLE_RESPONSES[] = "Responses";
@@ -541,6 +545,17 @@ Settings::Settings()
             Row { enabled, st },
             Space(8),
             Group {
+                title(Tr::tr("供应商")),
+                Column {
+                    sectionNote(Tr::tr("保存多套供应商配置，一键切换 URL、Key、模型与相关参数。原有配置已自动作为首个供应商。")),
+                    [this] {
+                        auto *grid = new ProviderGridWidget(*this);
+                        m_providerGrid = grid;
+                        return grid;
+                    }
+                }
+            },
+            Group {
                 title(Tr::tr("API 连接")),
                 Column {
                     sectionNote(Tr::tr("配置一次即可，之后一般不需要再改。")),
@@ -608,6 +623,130 @@ Settings::Settings()
     });
 
     readSettings();
+    loadProviderStoreFromDisk();
+}
+
+Settings::~Settings() = default;
+
+void Settings::loadProviderStoreFromDisk()
+{
+    const QByteArray json = Utils::userSettings().value(QLatin1String(KEY_PROVIDER_STORE)).toByteArray();
+    const QVariantMap legacy = readLegacyFieldsFromIniKeys(
+        [](const QString &k) { return Utils::userSettings().value(k); });
+    m_providerStore.migrateAndLoad(json, legacy);
+    // Persist the migration result right away so slot 0 survives restarts and
+    // subsequent launches never re-import a deleted initial profile.
+    persistProviderStoreNow();
+}
+
+void Settings::persistProviderStoreNow() const
+{
+    Utils::userSettings().setValue(QLatin1String(KEY_PROVIDER_STORE), m_providerStore.toJson());
+    m_providerStoreDirty = false;
+}
+
+void Settings::writeProviderAspectsNow()
+{
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ApiStyle"), apiStyle.value(),
+                                              apiStyle.defaultValue());
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/BaseUrl"), baseUrl.value(),
+                                              baseUrl.defaultValue());
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ApiKey"), apiKey.value(),
+                                              apiKey.defaultValue());
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/Model"), model.value(),
+                                              model.defaultValue());
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ExtraHeaders"),
+                                              extraHeadersJson.value(),
+                                              extraHeadersJson.defaultValue());
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ThinkingMode"),
+                                              thinkingMode.value(), thinkingMode.defaultValue());
+    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ReasoningEffort"),
+                                              reasoningEffort.value(), reasoningEffort.defaultValue());
+}
+
+void Settings::applyProfileToCurrentSettings(const ProviderProfile &p, bool persistImmediately)
+{
+    apiStyle.setValue(qBound(0, p.apiStyle, 1));
+    baseUrl.setValue(p.baseUrl);
+    apiKey.setValue(p.apiKey);
+    model.setValue(p.model);
+    extraHeadersJson.setValue(p.extraHeadersJson.isEmpty() ? QStringLiteral("{}") : p.extraHeadersJson);
+    thinkingMode.setValue(qBound(0, p.thinkingMode, 1));
+    reasoningEffort.setValue(qBound(0, p.reasoningEffort, 4));
+
+    m_providerStore.setActiveId(p.id);
+    m_providerStoreDirty = true;
+
+    if (persistImmediately) {
+        writeProviderAspectsNow();
+        persistProviderStoreNow();
+        if (m_providerGrid)
+            m_providerGrid->refreshAll();
+        Utils::checkSettingsDirty();
+    }
+}
+
+void Settings::markProviderStoreDirty()
+{
+    m_providerStoreDirty = true;
+    Utils::markSettingsDirty();
+}
+
+void Settings::refreshProviderUiAfterStoreChange()
+{
+    if (m_providerGrid)
+        m_providerGrid->refreshAll();
+}
+
+QString Settings::selectedProviderId() const
+{
+    return m_providerGrid ? m_providerGrid->selectedProfileId() : m_providerStore.activeId();
+}
+
+bool Settings::isDirty() const
+{
+    if (AspectContainer::isDirty() || m_providerStoreDirty)
+        return true;
+    return m_providerGrid && m_providerGrid->hasPendingSelectionChange();
+}
+
+void Settings::apply()
+{
+    // One-shot switch when user selected a tile and then clicked the settings
+    // window's bottom Apply / OK button (instead of the inline button).
+    if (m_providerGrid && m_providerGrid->hasPendingSelectionChange()) {
+        const ProviderProfile *p = m_providerStore.profileById(m_providerGrid->selectedProfileId());
+        if (p)
+            applyProfileToCurrentSettings(*p, false);
+    }
+    AspectContainer::apply();
+    AspectContainer::writeSettings();
+    persistProviderStoreNow();
+    if (m_providerGrid)
+        m_providerGrid->refreshAll();
+    Utils::checkSettingsDirty();
+}
+
+void Settings::cancel()
+{
+    AspectContainer::cancel();
+    // Discard unsaved store changes (profiles already applied via "应用选中供应商"
+    // are already on disk, so reloading from disk is always the ground truth).
+    const QByteArray json = Utils::userSettings().value(QLatin1String(KEY_PROVIDER_STORE)).toByteArray();
+    if (!json.trimmed().isEmpty())
+        m_providerStore.fromJson(json);
+    m_providerStoreDirty = false;
+    if (m_providerGrid) {
+        m_providerGrid->setSelectedProfileId(m_providerStore.activeId());
+        m_providerGrid->refreshAll();
+    }
+    Utils::checkSettingsDirty();
+}
+
+void Settings::writeSettings() const
+{
+    AspectContainer::writeSettings();
+    persistProviderStoreNow();
 }
 
 Settings &settings()
