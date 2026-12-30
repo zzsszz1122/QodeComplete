@@ -220,7 +220,7 @@ bool ProviderProfilesStore::migrateAndLoad(const QByteArray &json, const QVarian
     return true;
 }
 
-bool ProviderProfilesStore::upsertProfile(const ProviderProfile &profile, int preferredSlot)
+QString ProviderProfilesStore::upsertProfile(const ProviderProfile &profile, int preferredSlot)
 {
     ProviderProfile copy = profile;
     copy.name = copy.name.trimmed();
@@ -231,7 +231,7 @@ bool ProviderProfilesStore::upsertProfile(const ProviderProfile &profile, int pr
     if (copy.id.isEmpty())
         copy.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!copy.missingRequiredFields().isEmpty())
-        return false;
+        return QString();
 
     for (int i = 0; i < m_profiles.size(); ++i) {
         if (m_profiles.at(i).id == copy.id) {
@@ -244,7 +244,7 @@ bool ProviderProfilesStore::upsertProfile(const ProviderProfile &profile, int pr
                 else
                     m_slots[s] = copy.id;
             }
-            return true;
+            return copy.id;
         }
     }
 
@@ -260,7 +260,7 @@ bool ProviderProfilesStore::upsertProfile(const ProviderProfile &profile, int pr
         m_slots.append(copy.id);
     else
         m_slots[targetSlot] = copy.id;
-    return true;
+    return copy.id;
 }
 
 bool ProviderProfilesStore::removeProfileByIndex(int index, ProviderProfile *removedOut)

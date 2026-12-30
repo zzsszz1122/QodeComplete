@@ -74,7 +74,9 @@ public:
     // seeds slot 0 with the existing single-provider configuration and marks it
     // active so pre-upgrade behaviour is preserved unchanged.
     bool migrateAndLoad(const QByteArray &json, const QVariantMap &legacyFields);
-    bool upsertProfile(const ProviderProfile &profile, int preferredSlot = -1);
+    // Returns the persisted profile id (generated when input id is empty),
+    // or an empty string when validation fails. Never relies on caller's id field.
+    QString upsertProfile(const ProviderProfile &profile, int preferredSlot = -1);
     bool removeProfileByIndex(int index, ProviderProfile *removedOut = nullptr);
 
     QByteArray toJson() const;

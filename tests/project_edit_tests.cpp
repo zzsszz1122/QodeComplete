@@ -867,24 +867,25 @@ void ProjectEditTests::providerNineGridExpansionKeepsExistingSlotsFixed()
     QVERIFY(store.migrateAndLoad(QByteArray(), QVariantMap()));
 
     QList<QString> idsBySlot;
+    idsBySlot.append(store.activeId()); // slot 0 is occupied by migrated default profile
     for (int i = 0; i < 10; ++i) {
         ProviderProfile p;
         p.name = QStringLiteral("P%1").arg(i);
         p.baseUrl = QStringLiteral("https://p%1.example.com/v1").arg(i);
         p.model = QStringLiteral("m%1").arg(i);
-        QVERIFY(store.upsertProfile(p, store.firstFreeSlot()));
-        idsBySlot.append(p.id);
+        const QString savedId = store.upsertProfile(p, store.firstFreeSlot());
+        QVERIFY(!savedId.isEmpty());
+        idsBySlot.append(savedId);
     }
+    // Migrated + 10 new = 11 providers occupying slots 0..10 -> 4 columns (12 cells).
+    QCOMPARE(store.profiles().size(), 11);
     QCOMPARE(store.gridColumnCount(), 4);
-    // First 9 providers still occupy original slots 0..8; 10th is slot 9 = (row2, col3).
-    for (int s = 0; s < 10; ++s) {
-        const QString id = idsBySlot.at(s);
-        QCOMPARE(store.idAtSlot(s), id);
-    }
+    for (int s = 0; s < 11; ++s)
+        QCOMPARE(store.idAtSlot(s), idsBySlot.at(s));
     int r = -1, c = -1;
     ProviderProfilesStore::slotToGridPos(9, &r, &c);
     QCOMPARE(r, 2);
-    QCOMPARE(c, 3);
+    QCOMPARE(c, 3); // 10th cell is bottom of 4th column (expansion cell)
 
     // Deleting a middle provider leaves neighbours in place; "+" jumps to freed smallest slot.
     const QString idSlot2 = idsBySlot.at(2);
@@ -896,15 +897,15 @@ void ProjectEditTests::providerNineGridExpansionKeepsExistingSlotsFixed()
     QCOMPARE(store.firstFreeSlot(), 5);
     QCOMPARE(store.idAtSlot(6), idsBySlot.at(6)); // nothing shifted left!
 
-    // Adding a new provider fills the freed slot 5, "+" moves back to 10.
+    // Adding a new provider fills the freed slot 5; "+" is next smallest free slot (11).
     ProviderProfile extra;
     extra.name = QStringLiteral("NewInGap");
     extra.baseUrl = QStringLiteral("https://gap.example.com/v1");
     extra.model = QStringLiteral("m-gap");
-    QVERIFY(store.upsertProfile(extra, store.firstFreeSlot()));
-    QCOMPARE(store.indexOfId(extra.id), 9);
-    QCOMPARE(store.idAtSlot(5), extra.id);
-    QCOMPARE(store.firstFreeSlot(), 10);
+    const QString extraId = store.upsertProfile(extra, store.firstFreeSlot());
+    QVERIFY(!extraId.isEmpty());
+    QCOMPARE(store.idAtSlot(5), extraId);
+    QCOMPARE(store.firstFreeSlot(), 11);
 }
 
 void ProjectEditTests::providerIndependentEditDeleteAndRoundTrip()

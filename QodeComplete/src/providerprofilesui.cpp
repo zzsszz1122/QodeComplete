@@ -509,12 +509,13 @@ void ProviderGridWidget::openCreateDialog(int preferredSlot)
         return;
 
     const ProviderProfile p = dlg.profile();
-    if (!m_settings.providerStore().upsertProfile(p, preferredSlot)) {
+    const QString newId = m_settings.providerStore().upsertProfile(p, preferredSlot);
+    if (newId.isEmpty()) {
         QMessageBox::warning(this, Tr::tr("保存失败"), Tr::tr("供应商信息不完整或格式不正确，未保存。"));
         return;
     }
     m_settings.markProviderStoreDirty();
-    m_selectedId = p.id; // newly created profile becomes selected, ready to apply
+    m_selectedId = newId; // newly created profile becomes selected, ready to apply
     refreshAll();
     m_settings.refreshProviderUiAfterStoreChange();
     m_statusLabel->setText(
