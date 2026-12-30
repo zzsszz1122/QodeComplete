@@ -62,6 +62,7 @@ public:
     int activeIndex() const { return indexOfId(m_activeId); }
 
     int indexOfId(const QString &id) const;
+    const ProviderProfile *profileById(const QString &id) const;
     int indexAtSlot(int slotIndex) const; // profile index or -1 if empty/out-of-range
     QString idAtSlot(int slotIndex) const;
     int slotCount() const { return m_slots.size(); }

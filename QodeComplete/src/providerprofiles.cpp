@@ -127,6 +127,12 @@ int ProviderProfilesStore::indexOfId(const QString &id) const
     return -1;
 }
 
+const ProviderProfile *ProviderProfilesStore::profileById(const QString &id) const
+{
+    const int idx = indexOfId(id);
+    return idx >= 0 ? &m_profiles.at(idx) : nullptr;
+}
+
 int ProviderProfilesStore::indexAtSlot(int slotIndex) const
 {
     const QString id = idAtSlot(slotIndex);
@@ -287,10 +293,10 @@ QByteArray ProviderProfilesStore::toJson() const
     root.insert(QStringLiteral("legacyMigrated"), true);
     root.insert(QStringLiteral("activeId"), m_activeId);
 
-    QJsonArray slots;
+    QJsonArray slotArr;
     for (const QString &id : m_slots)
-        slots.append(indexOfId(id) >= 0 ? id : QString());
-    root.insert(QStringLiteral("slots"), slots);
+        slotArr.append(indexOfId(id) >= 0 ? id : QString());
+    root.insert(QStringLiteral("slots"), slotArr);
 
     QJsonArray arr;
     for (const ProviderProfile &p : m_profiles) {
@@ -344,36 +350,36 @@ bool ProviderProfilesStore::fromJson(const QByteArray &json, QString *error)
         parsed.append(p);
     }
 
-    QList<QString> slots;
+    QList<QString> slotIds;
     QSet<QString> placedIds;
     const QJsonArray slotArr = root.value(QStringLiteral("slots")).toArray();
     for (const QJsonValue &v : slotArr) {
         const QString id = v.toString();
         if (!id.isEmpty() && !placedIds.contains(id)
             && std::any_of(parsed.cbegin(), parsed.cend(), [&](const ProviderProfile &p) { return p.id == id; })) {
-            slots.append(id);
+            slotIds.append(id);
             placedIds.insert(id);
         } else {
-            slots.append(QString());
+            slotIds.append(QString());
         }
     }
-    // Place any profile omitted from `slots` into the smallest free slot.
+    // Place any profile omitted from `slotIds` into the smallest free slot.
     for (const ProviderProfile &p : parsed) {
         if (placedIds.contains(p.id))
             continue;
         int freeS = 0;
-        while (freeS < slots.size() && !slots.at(freeS).isEmpty())
+        while (freeS < slotIds.size() && !slotIds.at(freeS).isEmpty())
             ++freeS;
-        if (freeS == slots.size())
-            slots.append(p.id);
+        if (freeS == slotIds.size())
+            slotIds.append(p.id);
         else
-            slots[freeS] = p.id;
+            slotIds[freeS] = p.id;
     }
-    while (!slots.isEmpty() && slots.last().isEmpty())
-        slots.removeLast();
+    while (!slotIds.isEmpty() && slotIds.last().isEmpty())
+        slotIds.removeLast();
 
     m_profiles = parsed;
-    m_slots = slots;
+    m_slots = slotIds;
     const QString activeId = root.value(QStringLiteral("activeId")).toString();
     setActiveId(activeId);
     return true;
