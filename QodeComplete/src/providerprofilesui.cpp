@@ -380,8 +380,7 @@ ProviderGridWidget::ProviderGridWidget(Settings &settings, QWidget *parent)
     m_editBtn->setIcon(style()->standardIcon(QStyle::SP_FileDialogDetailedView));
     m_editBtn->setToolTip(Tr::tr("编辑当前选中供应商的名称、URL、Key、模型等参数"));
     m_deleteBtn = new QPushButton(Tr::tr("删除"), this);
-    m_deleteBtn->setIcon(style()->standardIcon(QStyle::SP_TrashIcon));
-    m_deleteBtn->setToolTip(Tr::tr("删除当前选中的供应商（会要求二次确认）"));
+        m_deleteBtn->setToolTip(Tr::tr("删除当前选中的供应商（会要求二次确认）"));
     m_applyBtn = new QPushButton(Tr::tr("应用选中供应商"), this);
     m_applyBtn->setDefault(false);
     m_applyBtn->setAutoDefault(false);

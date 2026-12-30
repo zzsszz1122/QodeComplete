@@ -67,7 +67,7 @@ const char KEY_FAST_CROSS_FILE[] = "FastCrossFile";
 const char KEY_FAST_CROSS_CHARS[] = "FastCrossFileChars";
 const char KEY_CROSS_FILE_CONTEXT[] = "CrossFileContext";
 const char KEY_STRICT_SYMBOLS[] = "StrictSymbolValidation";
-const char KEY_PROVIDER_STORE[] = "QodeComplete/ProvidersJson";
+const QByteArray KEY_PROVIDER_STORE = QByteArrayLiteral("QodeComplete/ProvidersJson");
 
 const char STYLE_CHAT[] = "Chat Completions";
 const char STYLE_RESPONSES[] = "Responses";
@@ -630,9 +630,9 @@ Settings::~Settings() = default;
 
 void Settings::loadProviderStoreFromDisk()
 {
-    const QByteArray json = Utils::userSettings().value(QLatin1String(KEY_PROVIDER_STORE)).toByteArray();
+    const QByteArray json = Utils::userSettings().value(KEY_PROVIDER_STORE).toByteArray();
     const QVariantMap legacy = readLegacyFieldsFromIniKeys(
-        [](const QString &k) { return Utils::userSettings().value(k); });
+        [](const QString &k) { return Utils::userSettings().value(QByteArray(k.toUtf8())); });
     m_providerStore.migrateAndLoad(json, legacy);
     // Persist the migration result right away so slot 0 survives restarts and
     // subsequent launches never re-import a deleted initial profile.
@@ -641,26 +641,26 @@ void Settings::loadProviderStoreFromDisk()
 
 void Settings::persistProviderStoreNow() const
 {
-    Utils::userSettings().setValue(QLatin1String(KEY_PROVIDER_STORE), m_providerStore.toJson());
+    Utils::userSettings().setValue(KEY_PROVIDER_STORE, m_providerStore.toJson());
     m_providerStoreDirty = false;
 }
 
 void Settings::writeProviderAspectsNow()
 {
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ApiStyle"), apiStyle.value(),
+    Utils::userSettings().setValueWithDefault("QodeComplete/ApiStyle", apiStyle.value(),
                                               apiStyle.defaultValue());
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/BaseUrl"), baseUrl.value(),
+    Utils::userSettings().setValueWithDefault("QodeComplete/BaseUrl", baseUrl.value(),
                                               baseUrl.defaultValue());
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ApiKey"), apiKey.value(),
+    Utils::userSettings().setValueWithDefault("QodeComplete/ApiKey", apiKey.value(),
                                               apiKey.defaultValue());
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/Model"), model.value(),
+    Utils::userSettings().setValueWithDefault("QodeComplete/Model", model.value(),
                                               model.defaultValue());
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ExtraHeaders"),
+    Utils::userSettings().setValueWithDefault("QodeComplete/ExtraHeaders",
                                               extraHeadersJson.value(),
                                               extraHeadersJson.defaultValue());
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ThinkingMode"),
+    Utils::userSettings().setValueWithDefault("QodeComplete/ThinkingMode",
                                               thinkingMode.value(), thinkingMode.defaultValue());
-    Utils::userSettings().setValueWithDefault(QStringLiteral("QodeComplete/ReasoningEffort"),
+    Utils::userSettings().setValueWithDefault("QodeComplete/ReasoningEffort",
                                               reasoningEffort.value(), reasoningEffort.defaultValue());
 }
 
@@ -732,7 +732,7 @@ void Settings::cancel()
     AspectContainer::cancel();
     // Discard unsaved store changes (profiles already applied via "应用选中供应商"
     // are already on disk, so reloading from disk is always the ground truth).
-    const QByteArray json = Utils::userSettings().value(QLatin1String(KEY_PROVIDER_STORE)).toByteArray();
+    const QByteArray json = Utils::userSettings().value(KEY_PROVIDER_STORE).toByteArray();
     if (!json.trimmed().isEmpty())
         m_providerStore.fromJson(json);
     m_providerStoreDirty = false;
