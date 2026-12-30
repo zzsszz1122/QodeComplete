@@ -534,7 +534,7 @@ void ProviderGridWidget::openEditDialog(const QString &profileId)
         return;
 
     const bool wasActive = (existing.id == m_settings.providerStore().activeId());
-    if (!m_settings.providerStore().upsertProfile(dlg.profile())) {
+    if (m_settings.providerStore().upsertProfile(dlg.profile()).isEmpty()) {
         QMessageBox::warning(this, Tr::tr("保存失败"), Tr::tr("供应商信息不完整或格式不正确，未保存。"));
         return;
     }
